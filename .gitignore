@@ -1,0 +1,16 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+# Build output
+bin/
+obj/
+dist/
+vendor/
+_sdk-staging/
+_llhttp-staging/
+# Local diagnostics
+*.log
+*.dmp

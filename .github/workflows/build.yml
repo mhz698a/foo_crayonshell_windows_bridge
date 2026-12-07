@@ -1,0 +1,127 @@
+name: Build Windows bridge
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "feature/**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test and package (component x86/x64 + agent x64)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout Windows bridge
+        uses: actions/checkout@v6
+
+      - name: Checkout pinned foobar2000 SDK
+        uses: actions/checkout@v6
+        with:
+          repository: reupen/foobar2000-sdk-unmodified
+          ref: 9e4823ee802dfb704de1ce42401b48b407a54180
+          path: _sdk-staging
+
+      - name: Stage foobar2000 SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
+          $source = Join-Path $root '_sdk-staging\foobar2000'
+          $vendor = Join-Path $root 'vendor'
+          $fb2k = Join-Path $vendor 'foobar2000'
+          New-Item -ItemType Directory -Force -Path $fb2k, $vendor | Out-Null
+
+          foreach ($name in @('SDK', 'helpers', 'shared', 'foobar2000_component_client')) {
+            $from = Join-Path $source $name
+            if (-not (Test-Path $from)) { throw "Missing SDK directory: $from" }
+            Copy-Item -LiteralPath $from -Destination $fb2k -Recurse -Force
+          }
+
+          $pfcSource = Join-Path $root '_sdk-staging\pfc'
+          if (-not (Test-Path $pfcSource)) { throw "Missing PFC SDK directory: $pfcSource" }
+          Copy-Item -LiteralPath $pfcSource -Destination $vendor -Recurse -Force
+
+          foreach ($required in @(
+            'vendor\foobar2000\SDK\foobar2000_SDK.vcxproj',
+            'vendor\foobar2000\foobar2000_component_client\foobar2000_component_client.vcxproj',
+            'vendor\foobar2000\shared\shared-Win32.lib',
+            'vendor\foobar2000\shared\shared-x64.lib',
+            'vendor\pfc\pfc.vcxproj'
+          )) {
+            if (-not (Test-Path (Join-Path $root $required))) {
+              throw "SDK staging incomplete: $required"
+            }
+          }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Build Win32 component
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $solutionDir = $env:GITHUB_WORKSPACE + [System.IO.Path]::DirectorySeparatorChar
+          msbuild foo_crayonshell_windows_bridge.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 "/p:SolutionDir=$solutionDir" /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build x64 component
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $solutionDir = $env:GITHUB_WORKSPACE + [System.IO.Path]::DirectorySeparatorChar
+          msbuild foo_crayonshell_windows_bridge.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$solutionDir" /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build x64 Windows agent
+        shell: pwsh
+        run: |
+          msbuild CrayonShell.WindowsAgent.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Win32 tests
+        shell: pwsh
+        run: |
+          msbuild tests\foo_crayonshell_windows_bridge_tests.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build x64 tests
+        shell: pwsh
+        run: |
+          msbuild tests\foo_crayonshell_windows_bridge_tests.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Win32 tests
+        shell: pwsh
+        run: |
+          & '.\bin\tests\Release_Win32\foo_crayonshell_windows_bridge_tests.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run x64 tests
+        shell: pwsh
+        run: |
+          & '.\bin\tests\Release_x64\foo_crayonshell_windows_bridge_tests.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package bridge
+        shell: pwsh
+        run: .\scripts\package-component.ps1 -Configuration Release
+
+      - name: Upload package and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: foo_crayonshell_windows_bridge-x86-x64
+          path: |
+            dist/*.fb2k-component
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
