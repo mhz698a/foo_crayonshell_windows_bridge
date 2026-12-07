@@ -46,12 +46,14 @@ The package and SHA-256 checksum are written to `dist/`.
 
 - [x] Stage 1 foundation: project layout, x86/x64 component project, x64 agent project, shared RGB parsing, native test project, CI and package script.
 - [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
-- [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.\n- [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
-- [x] Stage 3 implementation: Windows 11 Accent Engine provider, capability detection, typed IPC/HTTP operations, exact in-memory snapshot/restore, shell notifications and native fake-registry tests (CI verification pending).
+- [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.
+- [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
+- [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, exact in-memory snapshot/restore, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests.
+- [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
 - [ ] Stage 4: Taskbar Tint Engine.
 - [ ] Stage 5: session lifecycle and crash recovery.
 - [ ] Stage 6: CrayonShell Theme Engine integration.
 - [ ] Stage 7: settings UI.
 - [ ] Stage 8: distribution and compatibility matrix.
 
-Stage 3 adds Windows Accent Color only. Taskbar tint, Explorer injection, durable crash-recovery journal and user-change ownership detection remain outside this stage. Do not treat this build as ready for daily installation until the journal and orderly installed-host validation are complete.
+Stage 3 adds Windows Accent Color only. The first provider is restricted to native Windows 11 x64 Workstation builds 22000+, requires a working DWM color query, and leaves AccentPalette bytes and taskbar/start prevalence preferences unchanged. Taskbar tint, Explorer integration, durable crash-recovery journal and user-change ownership detection remain outside this stage. This CI package is not ready for daily installation until Stage 5 recovery and the installed foobar2000/WebView2 lifecycle validation are complete.
