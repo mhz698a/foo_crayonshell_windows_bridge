@@ -6,6 +6,7 @@
 
 using craybridge::windows::RgbColor;
 using craybridge::windows::parse_rgb_hex;
+using craybridge::windows::parse_taskbar_apply_body;
 
 namespace {
 bool expect(bool condition, std::string_view message) {
