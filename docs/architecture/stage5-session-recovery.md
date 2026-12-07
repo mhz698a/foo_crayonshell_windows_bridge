@@ -44,7 +44,7 @@ The capability response includes <code>recoveryReady</code>. The Accent restore 
 
 ## Helper and host lifecycle
 
-The component checks helper process liveness and IPC PING every two seconds. On exit, pipe failure or missed heartbeat it closes the stale process/pipe state and starts a replacement helper. Startup recovery runs before the replacement helper's HELLO, preventing a new Accent apply from overtaking recovery.
+The component checks helper process liveness and IPC PING every two seconds. On exit, pipe failure or missed heartbeat it closes the stale process/pipe state and starts a replacement helper. Startup recovery runs before the replacement helper's HELLO, preventing a new Accent apply from overtaking recovery. The host also observes native foreground changes with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` and verifies the current foreground HWND's PID against the foobar2000 process. If the event hook cannot be installed, it polls `GetForegroundWindow()` on the runtime worker. Focus loss restores Accent while retaining the desired color; focus gain reapplies it. Requests received while the host is in the background are cached and returned as `deferred-by-focus`, without changing the global Windows Accent.
 
 On orderly shutdown the component sends one <code>Shutdown</code> message. The helper then stops Taskbar Tint, asks the Explorer TAP to restore its original Brush, restores Accent through the durable journal, and acknowledges shutdown. If foobar2000 is forcibly terminated, the helper observes closure of the component pipe and follows the same restore path. If the helper itself is terminated, Accent recovery is deferred to the next helper start.
 
@@ -52,7 +52,7 @@ On orderly shutdown the component sends one <code>Shutdown</code> message. The h
 
 The original taskbar Brush is a COM/XAML object owned by the current Explorer process. It cannot be meaningfully serialized to the profile journal. The TAP session is tied to a verified Explorer PID and a private pipe. When the helper pipe closes, the TAP restores the exact original Brush. If Explorer restarts, its old XAML tree and Brush objects are destroyed with that process, and a new TAP session can attach to the new Explorer process.
 
-A helper crash therefore causes Taskbar Tint to fall back to the OS's original taskbar appearance. CrayonShell must reapply the current desired tint after the helper reconnects. Automatic desired-state replay and native foreground/focus ownership are remaining session-integration work; they are not represented as complete by this stage's durable Accent journal.
+A helper crash therefore causes the old TAP pipe to close and its Brush restoration path to run. The component retains the latest desired Accent and Taskbar Tint (RGB + alpha) in process memory. Once a replacement helper sends HELLO, AgentProcess replays Accent only when foobar2000 is foreground and always replays the desired Taskbar Tint. The helper starts the Taskbar Tint worker before HELLO, allowing that replay to be accepted immediately. A full foobar2000 process exit is different: the component's desired-state cache is gone, and orderly shutdown/pipe disconnect restores both systems.
 
 ## Verification
 
@@ -72,7 +72,6 @@ The automated tests do not write to the real Windows registry, inject into Explo
 
 Do not use this package as a daily installation yet. Remaining validation/work:
 
-- native foreground/focus ownership state machine
-- automatic replay of Taskbar Tint desired state after helper restart
+- final CI approval for foreground/replay commit `0e39b9b914c17d3659be209d1ac0d1d4b00815d7`
 - installed foobar2000 load/unload lifecycle and WebView2 service-descriptor bootstrap
-- visual verification on an interactive Windows 11 Workstation x64 desktop
+- visual verification of focus transitions and the modern XAML taskbar on an interactive Windows 11 Workstation x64 desktop
