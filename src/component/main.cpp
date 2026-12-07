@@ -150,7 +150,7 @@ public:
 private:
     void runtime_loop(const std::filesystem::path& profile_root) noexcept {
         AgentProcess agent;
-        HttpService service;
+        http::HttpService service;
         ServiceDescriptor descriptor(profile_root);
 
         const auto component_directory = get_component_directory();
