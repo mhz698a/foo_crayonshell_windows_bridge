@@ -11,8 +11,11 @@
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace craybridge::taskbar_tap {
@@ -37,6 +40,11 @@ public:
     [[nodiscard]] HRESULT restore(std::uint32_t& taskbar_count) noexcept;
 
 private:
+    struct CallbackLifetime {
+        std::recursive_mutex mutex;
+        TaskbarTintController* owner = nullptr;
+    };
+
     struct TaskbarEntry {
         HWND window = nullptr;
         winrt::Windows::UI::Xaml::Shapes::Shape background{nullptr};
@@ -50,6 +58,7 @@ private:
         HANDLE completed = nullptr;
         HRESULT status = E_FAIL;
         std::uint32_t count = 0;
+        std::atomic<bool> cancelled{false};
         ~DispatchResult();
     };
 
@@ -64,6 +73,7 @@ private:
         std::uint32_t rgb, std::uint8_t alpha) noexcept;
 
     winrt::Windows::System::DispatcherQueue dispatcher_{nullptr};
+    std::shared_ptr<CallbackLifetime> callback_lifetime_;
     std::unordered_map<std::uint64_t, TaskbarEntry> taskbars_;
     bool has_requested_color_ = false;
     std::uint32_t requested_rgb_ = 0;
