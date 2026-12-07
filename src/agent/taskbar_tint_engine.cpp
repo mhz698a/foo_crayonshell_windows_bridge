@@ -31,7 +31,10 @@
 namespace craybridge::windows {
 namespace {
 
-constexpr DWORD kConnectTimeoutMs = 20000;
+// Explorer's TAP can spend up to 30 seconds retrying XAML Diagnostics and
+// another 35 seconds waiting for AdviseVisualTreeChange before it opens the
+// named pipe. Keep the host side alive for the complete initialization window.
+constexpr DWORD kConnectTimeoutMs = 90000;
 constexpr DWORD kPipeIoTimeoutMs = 4000;
 constexpr DWORD kRetryIntervalMs = 250;
 constexpr DWORD kTaskbarDiscoveryTimeoutMs = 30000;
