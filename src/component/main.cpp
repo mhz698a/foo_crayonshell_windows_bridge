@@ -221,8 +221,6 @@ http::Response handle_request(
                 + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
                 + ",\"notificationSent\":"
                 + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
-                + ",\"paletteUpdated\":"
-                + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false")
                 + "}"
         };
     }
