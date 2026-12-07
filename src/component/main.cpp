@@ -205,7 +205,9 @@ http::Response handle_request(
                 std::string("{\"success\":false,\"status\":\"")
                     + accent_result_name(result.result)
                     + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                    + ",\"windowsBuild\":" + std::to_string(result.windows_build) + "}"
+                    + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+                    + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
+                    + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb) + "}"
             };
         }
 
