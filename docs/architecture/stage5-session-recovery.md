@@ -72,6 +72,5 @@ The automated tests do not write to the real Windows registry, inject into Explo
 
 Do not use this package as a daily installation yet. Remaining validation/work:
 
-- final CI approval for foreground/replay commit `0e39b9b914c17d3659be209d1ac0d1d4b00815d7`
 - installed foobar2000 load/unload lifecycle and WebView2 service-descriptor bootstrap
 - visual verification of focus transitions and the modern XAML taskbar on an interactive Windows 11 Workstation x64 desktop
