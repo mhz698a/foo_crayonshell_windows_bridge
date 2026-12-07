@@ -290,9 +290,10 @@ http::Response handle_request(
         }
         unsigned long error = ERROR_SUCCESS;
         if (!agent.ping(error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper is not connected or did not answer the IPC request.")};
+                "The Windows helper is not connected or did not answer the IPC request.",
+                error)};
         }
         return {200, "{\"success\":true,\"agent\":\"pong\"}"};
     }
