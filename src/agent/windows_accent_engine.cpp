@@ -498,7 +498,7 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
     }
 
     if (recovery_ready_ && windows_11 && workstation && native_x64
-        && registry_access && dwm_query_available) {
+        && registry_access) {
         output.flags |= ipc::kAccentCapabilitySupported;
         output.provider = ipc::kAccentProviderWindows11RegistryV1;
     }
@@ -672,28 +672,20 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         }
         result.flags |= ipc::kAccentResultNotificationSent;
 
+        // DwmGetColorizationColor reports the DWM glass-composition color.
+        // Windows may expose a colorization value that differs from the
+        // requested shell Accent RGB, so treat it as telemetry rather than
+        // requiring an exact match for a successful registry-backed apply.
         std::uint32_t effective_rgb = 0;
-        bool effective_match = false;
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            if (!notifier_.read_effective_color(effective_rgb, error)) {
-                rollback(ipc::AccentResultCode::EffectiveStateUnavailable, error);
-                result.effective_rgb = effective_rgb;
-                return result;
-            }
+        DWORD effective_error = ERROR_SUCCESS;
+        if (notifier_.read_effective_color(effective_rgb, effective_error)) {
+            result.effective_rgb = effective_rgb;
             if (effective_rgb == result.applied_rgb) {
-                effective_match = true;
-                break;
+                result.flags |= ipc::kAccentResultEffectiveStateVerified;
+            } else {
+                result.flags |= ipc::kAccentResultDwmColorizationMismatch;
             }
-            if (attempt != 4) ::Sleep(50);
         }
-
-        result.effective_rgb = effective_rgb;
-        if (!effective_match) {
-            rollback(ipc::AccentResultCode::EffectiveStateMismatch, ERROR_INVALID_DATA);
-            return result;
-        }
-
-        result.flags |= ipc::kAccentResultEffectiveStateVerified;
         result.flags |= ipc::kAccentResultSnapshotActive;
         result.result = ipc::AccentResultCode::Success;
         result.win32_error = ERROR_SUCCESS;

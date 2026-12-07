@@ -396,12 +396,23 @@ bool run_windows_accent_engine_tests() {
         "DWM mismatch test journal should initialize");
     const auto mismatch_result = mismatch.apply({0x12, 0x34, 0x56});
     passed &= expect(
-        mismatch_result.result == craybridge::windows::ipc::AccentResultCode::EffectiveStateMismatch,
-        "DWM mismatch must return a distinct diagnostic");
+        mismatch_result.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "DWM colorization mismatch must not fail an otherwise verified registry apply");
     passed &= expect(
-        equal_registry(mismatch_registry.values, mismatch_original)
+        mismatch_result.effective_rgb == 0xABCDEF
+            && (mismatch_result.flags
+                & craybridge::windows::ipc::kAccentResultDwmColorizationMismatch) != 0
+            && mismatch_journal.data.accent_active,
+        "DWM colorization mismatch should remain available as diagnostic telemetry");
+    passed &= expect(
+        get_dword(mismatch_registry, dwm, L"AccentColor") == 0xFF563412u,
+        "DWM telemetry mismatch must not roll back the verified AccentColor write");
+    const auto mismatch_restore = mismatch.restore();
+    passed &= expect(
+        mismatch_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && equal_registry(mismatch_registry.values, mismatch_original)
             && !mismatch_journal.data.accent_active,
-        "DWM mismatch must roll back the original registry state");
+        "explicit restore should still return all Accent values to their original state");
 
     FakeNotifier unavailable_notifier;
     unavailable_notifier.effective_query_succeeds = false;
@@ -410,11 +421,21 @@ bool run_windows_accent_engine_tests() {
         mismatch_registry, unavailable_notifier, unavailable_journal,
         {10, 0, 26100, VER_NT_WORKSTATION});
     passed &= expect(unavailable.recover_pending(recovery_error),
-        "DWM availability test journal should initialize");
+        "DWM-unavailable test journal should initialize");
+    passed &= expect(
+        (unavailable.capabilities().flags
+            & craybridge::windows::ipc::kAccentCapabilitySupported) != 0,
+        "registry-backed Accent provider must not require DWM telemetry");
     const auto unavailable_result = unavailable.apply({0x12, 0x34, 0x56});
     passed &= expect(
-        unavailable_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
-        "provider should be unavailable when DWM effective-color query is unavailable");
+        unavailable_result.result == craybridge::windows::ipc::AccentResultCode::Success
+            && unavailable_journal.data.accent_active,
+        "Accent apply should succeed when the optional DWM colorization query is unavailable");
+    const auto unavailable_restore = unavailable.restore();
+    passed &= expect(
+        unavailable_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && equal_registry(mismatch_registry.values, mismatch_original),
+        "Accent restore should remain available when DWM telemetry cannot be queried");
 
     FakeJournal corrupt_journal;
     corrupt_journal.fail_load = true;

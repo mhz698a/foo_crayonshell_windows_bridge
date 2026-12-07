@@ -82,6 +82,9 @@ inline constexpr std::uint32_t kAccentResultPaletteUpdated = 1u << 3;
 inline constexpr std::uint32_t kAccentResultEffectiveStateVerified = 1u << 4;
 inline constexpr std::uint32_t kAccentResultOwnershipConflict = 1u << 5;
 inline constexpr std::uint32_t kAccentResultDeferredByFocus = 1u << 6;
+// DWM glass-composition RGB differs from the requested shell Accent RGB.
+// This is diagnostic telemetry and does not make the registry-backed apply fail.
+inline constexpr std::uint32_t kAccentResultDwmColorizationMismatch = 1u << 7;
 
 #pragma pack(push, 1)
 struct FrameHeader {
