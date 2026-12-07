@@ -282,14 +282,19 @@ ipc::TaskbarCapabilitiesPayload TaskbarTintEngine::capabilities() noexcept {
     HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
     auto get_version = ntdll ? reinterpret_cast<RtlGetVersionFn>(
         ::GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+    bool workstation = false;
     if (get_version) {
-        RTL_OSVERSIONINFOW info{};
+        OSVERSIONINFOEXW info{};
         info.dwOSVersionInfoSize = sizeof(info);
-        if (get_version(&info) == 0) result.windows_build = info.dwBuildNumber;
+        if (get_version(reinterpret_cast<PRTL_OSVERSIONINFOW>(&info)) == 0) {
+            result.windows_build = info.dwBuildNumber;
+            workstation = info.wProductType == VER_NT_WORKSTATION;
+        }
     }
 
     result.provider = ipc::kTaskbarTintProviderTranslucentTbXaml;
     if (result.windows_build >= 22000) result.flags |= ipc::kTaskbarCapabilityWindows11;
+    if (workstation) result.flags |= ipc::kTaskbarCapabilityWorkstation;
     if (workstation) result.flags |= ipc::kTaskbarCapabilityWorkstation;
     SYSTEM_INFO system{};
     ::GetNativeSystemInfo(&system);
@@ -312,9 +317,11 @@ ipc::TaskbarCapabilitiesPayload TaskbarTintEngine::capabilities() noexcept {
         result.flags |= ipc::kTaskbarCapabilityExternalConflict;
     }
     if ((result.flags & (ipc::kTaskbarCapabilityWindows11
+            | ipc::kTaskbarCapabilityWorkstation
             | ipc::kTaskbarCapabilityNativeX64
             | ipc::kTaskbarCapabilityTapPayloadAvailable))
         == (ipc::kTaskbarCapabilityWindows11
+            | ipc::kTaskbarCapabilityWorkstation
             | ipc::kTaskbarCapabilityNativeX64
             | ipc::kTaskbarCapabilityTapPayloadAvailable)
         && !(result.flags & ipc::kTaskbarCapabilityExternalConflict)) {
