@@ -52,7 +52,8 @@ The package and SHA-256 checksum are written to `dist/`.
 - [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, exact in-memory snapshot/restore, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests.
 - [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
 - [x] Stage 4 implementation: pinned TranslucentTB 2026.4 XAML TAP-derived taskbar background observer, per-session Explorer injection and isolated pipe, solid color + alpha, original Brush capture/restore, Explorer restart supervision, external TranslucentTB conflict detection, capabilities/status HTTP and IPC, and no changes to Start/border/classic taskbar.
-- [ ] Stage 4 CI verification and installed-host validation.
+- [x] Stage 4 CI verification: Win32/x64 component, Explorer TAP x64, helper x64, Win32/x64 test builds and runs, package and SHA-256 upload passed in GitHub Actions.
+- [ ] Stage 4 visual validation on a real Windows 11 desktop and installed-host validation.
 - [ ] Stage 5: session lifecycle and crash recovery.
 - [ ] Stage 6: CrayonShell Theme Engine integration.
 - [ ] Stage 7: settings UI.
@@ -67,4 +68,4 @@ The Taskbar Tint provider is limited to the modern Windows 11 XAML taskbar and o
 
 The TAP is adapted from TranslucentTB 2026.4 (GPL-3.0), pinned to `05bbdf57c8a185bfbb44e5f11457e45365994e82`. See `third_party/TranslucentTB-2026.4/NOTICE.md` and `LICENSE.md`. The final package contains the same helper/TAP payload beside both the root x86 component and the x64 component directory.
 
-Stage 4 source implementation is in place; CI verification and real Windows 11 desktop validation are pending. Do not install for daily use until the Stage 5 durable recovery work and installed foobar2000/WebView2 lifecycle validation are complete.
+Stage 4 implementation and CI verification are complete. The successful PR workflow is https://github.com/mhz698a/foo_crayonshell_windows_bridge/actions/runs/47748953472 and the successful push workflow is https://github.com/mhz698a/foo_crayonshell_windows_bridge/actions/runs/47748947303. CI does not inject into Explorer or change the runner's taskbar, so visual validation on a real Windows 11 desktop remains pending. Do not install for daily use until Stage 5 durable recovery and installed foobar2000/WebView2 lifecycle validation are complete.
