@@ -210,7 +210,12 @@ bool run_windows_accent_engine_tests() {
             && palette->second.data[13] == 0x34
             && palette->second.data[14] == 0x56
             && palette->second.data[15] == 0,
-        "only the base accent swatch should be updated in AccentPalette");
+        "AccentPalette should remain unchanged until its per-surface slots are mapped");
+
+    passed &= expect(
+        palette != registry.values.end()
+            && palette->second.data == original.find({explorer, L"AccentPalette"})->second.data,
+        "AccentPalette should be preserved byte-for-byte by the Accent Engine");
 
     // A second theme color must continue to use the first captured baseline.
     const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
@@ -262,6 +267,21 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(write_failure_registry.values, write_failure_original),
         "failed apply should roll back captured values");
+
+    FakeRegistry arm_registry;
+    seed_registry(arm_registry);
+    const auto arm_original = arm_registry.values;
+    FakeNotifier arm_notifier;
+    WindowsAccentEngine arm64(
+        arm_registry, arm_notifier,
+        {10, 0, 26100, VER_NT_WORKSTATION, PROCESSOR_ARCHITECTURE_ARM64});
+    const auto arm_result = arm64.apply({1, 2, 3});
+    passed &= expect(
+        arm_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
+        "ARM64 must remain unsupported until a native provider is validated");
+    passed &= expect(
+        equal_registry(arm_registry.values, arm_original),
+        "unsupported ARM64 host must not modify registry values");
 
     if (!passed) std::cerr << "Windows Accent Engine tests failed.\n";
     return passed;

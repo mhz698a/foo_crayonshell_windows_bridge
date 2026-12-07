@@ -40,6 +40,7 @@ inline constexpr std::uint32_t kAccentCapabilityWorkstation = 1u << 1;
 inline constexpr std::uint32_t kAccentCapabilityRegistryAccess = 1u << 2;
 inline constexpr std::uint32_t kAccentCapabilityPaletteAvailable = 1u << 3;
 inline constexpr std::uint32_t kAccentCapabilitySupported = 1u << 4;
+inline constexpr std::uint32_t kAccentCapabilityNativeX64 = 1u << 5;
 
 inline constexpr std::uint32_t kAccentResultSnapshotActive = 1u << 0;
 inline constexpr std::uint32_t kAccentResultReadbackVerified = 1u << 1;

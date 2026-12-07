@@ -10,7 +10,6 @@
 #include <Windows.h>
 #include <winternl.h>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -307,7 +306,10 @@ WindowsVersionInfo detect_windows_version() noexcept {
     if (!function) return {};
 
     if (function(reinterpret_cast<PRTL_OSVERSIONINFOW>(&info)) != 0) return {};
-    return {info.major, info.minor, info.build, info.product_type};
+    SYSTEM_INFO system_info{};
+    ::GetNativeSystemInfo(&system_info);
+    return {info.major, info.minor, info.build, info.product_type,
+        system_info.wProcessorArchitecture};
 }
 
 WindowsAccentEngine::WindowsAccentEngine(
@@ -323,9 +325,11 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
     output.windows_build = version_.build;
 
     const bool workstation = version_.product_type == VER_NT_WORKSTATION;
+    const bool native_x64 = version_.native_architecture == PROCESSOR_ARCHITECTURE_AMD64;
     const bool windows_11 = version_.major == 10 && version_.build >= 22000;
     if (windows_11) output.flags |= ipc::kAccentCapabilityWindows11;
     if (workstation) output.flags |= ipc::kAccentCapabilityWorkstation;
+    if (native_x64) output.flags |= ipc::kAccentCapabilityNativeX64;
 
     const bool registry_access =
         registry_.can_access(kDwmKey)
@@ -340,7 +344,7 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
         output.flags |= ipc::kAccentCapabilityPaletteAvailable;
     }
 
-    if (windows_11 && workstation && registry_access) {
+    if (windows_11 && workstation && native_x64 && registry_access) {
         output.flags |= ipc::kAccentCapabilitySupported;
         output.provider = ipc::kAccentProviderWindows11RegistryV1;
     }
@@ -452,7 +456,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         const auto afterglow_alpha = static_cast<std::uint8_t>(
             read_dword(afterglow, 0xC4000000u) >> 24);
 
-        targets.reserve(7);
+        targets.reserve(6);
         targets.push_back({kDwmKey, L"AccentColor",
             make_dword_value(to_abgr(color))});
         targets.push_back({kDwmKey, L"ColorizationColor",
@@ -463,20 +467,6 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             make_dword_value(to_abgr(color))});
         targets.push_back({kExplorerAccentKey, L"StartColorMenu",
             make_dword_value(to_abgr(color))});
-
-        const auto* original_palette = original_value(kExplorerAccentKey, L"AccentPalette");
-        if (original_palette && original_palette->exists
-            && original_palette->type == REG_BINARY
-            && original_palette->data.size() == 32) {
-            auto palette = *original_palette;
-            // The fourth RGBA slot is the base accent swatch. Preserve the
-            // remaining Windows-generated light/dark shades byte-for-byte.
-            palette.data[12] = color.red;
-            palette.data[13] = color.green;
-            palette.data[14] = color.blue;
-            palette.data[15] = 0;
-            targets.push_back({kExplorerAccentKey, L"AccentPalette", std::move(palette)});
-        }
 
         targets.push_back({kDesktopKey, L"AutoColorization", make_dword_value(0)});
     } catch (...) {
@@ -533,11 +523,6 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
     }
 
     result.flags |= ipc::kAccentResultNotificationSent;
-    if (std::any_of(targets.begin(), targets.end(), [](const SnapshotEntry& item) {
-            return item.value_name == L"AccentPalette";
-        })) {
-        result.flags |= ipc::kAccentResultPaletteUpdated;
-    }
     result.flags |= ipc::kAccentResultSnapshotActive;
     result.result = ipc::AccentResultCode::Success;
     result.win32_error = ERROR_SUCCESS;

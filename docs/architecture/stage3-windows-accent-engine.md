@@ -10,6 +10,7 @@ The first provider is `windows11-registry-v1`. It is selected only when all of t
 
 - The host reports Windows major version 10 with build 22000 or later.
 - The product type is a workstation, not Windows Server.
+- The native system architecture is AMD64/x64. ARM64 is rejected even when Windows can run the x64 helper under emulation.
 - The current user can query and set values in the DWM, Explorer Accent and Desktop personalization keys.
 
 This is a conservative capability gate, not a claim that every later Windows build has been validated on a physical desktop. The runtime capability response reports the detected Windows build and whether the existing 32-byte AccentPalette value is available.
@@ -25,10 +26,10 @@ Before the first write, the helper captures the exact previous value for each it
 | `HKCU\Software\Microsoft\Windows\DWM` | `ColorizationAfterglow` | DWM afterglow color |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent` | `AccentColorMenu` | Explorer accent color |
 | Same Explorer Accent key | `StartColorMenu` | Start menu accent color |
-| Same Explorer Accent key | `AccentPalette` | Existing base accent swatch (fourth RGBA slot only) |
+| Same Explorer Accent key | `AccentPalette` | Captured for exact restoration; not modified in this stage |
 | `HKCU\Control Panel\Desktop` | `AutoColorization` | Temporarily selects manual accent rather than wallpaper-derived color |
 
-The provider preserves the original alpha byte in the two DWM colorization values and uses Windows' ABGR DWORD encoding for the DWM accent and Explorer menu colors. When a correctly sized 32-byte AccentPalette exists, only its fourth/base RGBA slot is updated; the remaining Windows-generated shades are preserved unchanged. A missing or differently sized palette is not synthesized.
+The provider preserves the original alpha byte in the two DWM colorization values and uses Windows' ABGR DWORD encoding for the DWM accent and Explorer menu colors. The existing `AccentPalette` is captured byte-for-byte for restoration and reported for diagnostics, but it is not modified. Its slots map to multiple UI surfaces, including taskbar-related surfaces; changing one based on an assumed index would couple Accent Color to Taskbar Tint and could alter an unintended Windows surface.
 
 The provider deliberately does not change `ColorPrevalence`, `EnableWindowColorization`, theme light/dark mode, transparency, or any Start/taskbar visibility preference. Taskbar tint is a separate subsystem.
 
@@ -65,4 +66,4 @@ The snapshot currently lives in helper memory. The helper attempts restoration o
 
 ## Test coverage
 
-Native tests use an injected fake registry and notifier. They verify provider gating, supported/unsupported OS behavior, color encoding, alpha preservation, palette slot scope, preservation of values and types, restoration of absent values, repeated apply, idempotent restore and rollback after a write failure. The tests run in both Win32 and x64 test configurations; live IPC tests exercise the new typed messages without writing to the CI host registry.
+Native tests use an injected fake registry and notifier. They verify provider gating including native ARM64 rejection, supported/unsupported OS behavior, color encoding, alpha preservation, palette preservation, preservation of values and types, restoration of absent values, repeated apply, idempotent restore and rollback after a write failure. The tests run in both Win32 and x64 test configurations; live IPC tests exercise the new typed messages without writing to the CI host registry.

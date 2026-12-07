@@ -51,6 +51,7 @@ struct WindowsVersionInfo {
     DWORD minor = 0;
     DWORD build = 0;
     BYTE product_type = 0;
+    WORD native_architecture = PROCESSOR_ARCHITECTURE_AMD64;
 };
 
 class WindowsRegistryStore final : public IRegistryStore {
