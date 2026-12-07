@@ -8,7 +8,7 @@
 
 namespace {
 template<class T>
-struct SimpleFactory final : winrt::implements<SimpleFactory<T>, IClassFactory, winrt::non_agile> {
+struct SimpleFactory : winrt::implements<SimpleFactory<T>, IClassFactory, winrt::non_agile> {
     HRESULT STDMETHODCALLTYPE CreateInstance(
         IUnknown* outer, REFIID iid, void** object) noexcept override {
         if (!object) return E_POINTER;
@@ -29,8 +29,8 @@ struct SimpleFactory final : winrt::implements<SimpleFactory<T>, IClassFactory, 
 };
 }
 
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(
-    REFCLSID clsid, REFIID iid, void** object) noexcept {
+STDAPI DllGetClassObject(
+    REFCLSID clsid, REFIID iid, void** object) {
     if (!object) return E_POINTER;
     *object = nullptr;
     if (clsid != craybridge::taskbar_tap::kTapSiteClsid) {
@@ -44,6 +44,6 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(
     }
 }
 
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() noexcept {
+STDAPI DllCanUnloadNow() {
     return S_FALSE;
 }

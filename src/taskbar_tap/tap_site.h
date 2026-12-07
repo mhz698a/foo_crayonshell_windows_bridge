@@ -8,7 +8,7 @@
 
 namespace craybridge::taskbar_tap {
 
-class TapSite final : public winrt::implements<TapSite, IObjectWithSite, winrt::non_agile> {
+class TapSite : public winrt::implements<TapSite, IObjectWithSite, winrt::non_agile> {
 public:
     static DWORD WINAPI install(void* parameter) noexcept;
     static void set_module(HINSTANCE module) noexcept;

@@ -12,7 +12,7 @@
 
 namespace craybridge::taskbar_tap {
 
-struct VisualTreeWatcher final :
+struct VisualTreeWatcher :
     winrt::implements<VisualTreeWatcher, IVisualTreeServiceCallback2> {
     explicit VisualTreeWatcher(winrt::com_ptr<IUnknown> site,
         HANDLE ready_event);
@@ -38,7 +38,7 @@ private:
     T from_handle(InstanceHandle handle) {
         winrt::Windows::Foundation::IInspectable object;
         winrt::check_hresult(m_diagnostics->GetIInspectableFromHandle(
-            handle, reinterpret_cast<IInspectable**>(winrt::put_abi(object))));
+            handle, reinterpret_cast<::IInspectable**>(winrt::put_abi(object))));
         return object.as<T>();
     }
 

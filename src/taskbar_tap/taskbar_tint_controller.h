@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Windows.h>
+#ifdef GetCurrentTime
+#undef GetCurrentTime
+#endif
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.System.h>
