@@ -6,6 +6,7 @@
 #include <Windows.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,42 @@ public:
         std::wstring_view value_name,
         DWORD& error_code) noexcept = 0;
 };
+
+struct RecoveryJournalEntry {
+    std::wstring key_path;
+    std::wstring value_name;
+    RegistryValue original;
+    RegistryValue expected;
+};
+
+struct RecoveryJournalData {
+    bool accent_active = false;
+    std::vector<RecoveryJournalEntry> accent_entries;
+};
+
+class IRecoveryJournalStore {
+public:
+    virtual ~IRecoveryJournalStore() = default;
+    virtual bool load(RecoveryJournalData& output, DWORD& error_code) noexcept = 0;
+    virtual bool save(const RecoveryJournalData& input, DWORD& error_code) noexcept = 0;
+    virtual bool clear(DWORD& error_code) noexcept = 0;
+};
+
+class WindowsRecoveryJournalStore final : public IRecoveryJournalStore {
+public:
+    explicit WindowsRecoveryJournalStore(std::filesystem::path file_path) noexcept;
+
+    bool load(RecoveryJournalData& output, DWORD& error_code) noexcept override;
+    bool save(const RecoveryJournalData& input, DWORD& error_code) noexcept override;
+    bool clear(DWORD& error_code) noexcept override;
+
+private:
+    [[nodiscard]] bool ensure_secure_directory(DWORD& error_code) noexcept;
+    std::filesystem::path file_path_;
+};
+
+[[nodiscard]] std::filesystem::path default_recovery_journal_path(
+    const std::filesystem::path& profile_root);
 
 class IWindowsSettingsNotifier {
 public:
@@ -89,30 +126,27 @@ public:
     WindowsAccentEngine(
         IRegistryStore& registry,
         IWindowsSettingsNotifier& notifier,
+        IRecoveryJournalStore& journal,
         WindowsVersionInfo version) noexcept;
 
+    // Must run before the helper accepts commands. A failed recovery leaves
+    // Accent Color disabled until the journal can be recovered safely.
+    [[nodiscard]] bool recover_pending(DWORD& error_code) noexcept;
     [[nodiscard]] ipc::AccentCapabilitiesPayload capabilities() noexcept;
     [[nodiscard]] ipc::AccentResultPayload apply(RgbColor color) noexcept;
     [[nodiscard]] ipc::AccentResultPayload restore() noexcept;
 
 private:
-    struct SnapshotEntry {
-        std::wstring key_path;
-        std::wstring value_name;
-        RegistryValue value;
-    };
-
-    [[nodiscard]] bool capture_snapshot(DWORD& error_code) noexcept;
-    [[nodiscard]] bool restore_snapshot(DWORD& error_code) noexcept;
-    [[nodiscard]] const RegistryValue* original_value(
-        std::wstring_view key_path,
-        std::wstring_view value_name) const noexcept;
+    [[nodiscard]] bool restore_journal(
+        DWORD& error_code, bool& ownership_conflict, bool& changed) noexcept;
+    [[nodiscard]] bool validate_journal(
+        const RecoveryJournalData& data) const noexcept;
 
     IRegistryStore& registry_;
     IWindowsSettingsNotifier& notifier_;
+    IRecoveryJournalStore& journal_;
     WindowsVersionInfo version_;
-    std::vector<SnapshotEntry> snapshot_;
-    bool snapshot_active_ = false;
+    bool recovery_ready_ = false;
 };
 
 } // namespace craybridge::windows

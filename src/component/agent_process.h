@@ -21,6 +21,7 @@ public:
 
     [[nodiscard]] bool start(
         const std::filesystem::path& executable,
+        const std::filesystem::path& recovery_journal,
         unsigned long& error_code) noexcept;
 
     [[nodiscard]] bool ping(unsigned long& error_code) noexcept;

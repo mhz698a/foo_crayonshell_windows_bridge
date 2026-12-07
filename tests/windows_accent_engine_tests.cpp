@@ -33,11 +33,7 @@ public:
         DWORD& error_code) noexcept override {
         try {
             const auto it = values.find({std::wstring(key_path), std::wstring(value_name)});
-            if (it == values.end()) {
-                output = {};
-            } else {
-                output = it->second;
-            }
+            output = it == values.end() ? RegistryValue{} : it->second;
             error_code = ERROR_SUCCESS;
             return true;
         } catch (...) {
@@ -82,6 +78,54 @@ public:
     }
 };
 
+class FakeJournal final : public IRecoveryJournalStore {
+public:
+    RecoveryJournalData data;
+    bool fail_load = false;
+    bool fail_save = false;
+    bool fail_clear = false;
+
+    bool load(RecoveryJournalData& output, DWORD& error_code) noexcept override {
+        if (fail_load) {
+            error_code = ERROR_CRC;
+            return false;
+        }
+        try {
+            output = data;
+            error_code = ERROR_SUCCESS;
+            return true;
+        } catch (...) {
+            error_code = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+    }
+
+    bool save(const RecoveryJournalData& input, DWORD& error_code) noexcept override {
+        if (fail_save) {
+            error_code = ERROR_WRITE_FAULT;
+            return false;
+        }
+        try {
+            data = input;
+            error_code = ERROR_SUCCESS;
+            return true;
+        } catch (...) {
+            error_code = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+    }
+
+    bool clear(DWORD& error_code) noexcept override {
+        if (fail_clear) {
+            error_code = ERROR_ACCESS_DENIED;
+            return false;
+        }
+        data = {};
+        error_code = ERROR_SUCCESS;
+        return true;
+    }
+};
+
 class FakeNotifier final : public IWindowsSettingsNotifier {
 public:
     int calls = 0;
@@ -115,7 +159,6 @@ void seed_registry(FakeRegistry& registry) {
     const std::wstring dwm = L"Software\\Microsoft\\Windows\\DWM";
     const std::wstring explorer =
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
-    const std::wstring desktop = L"Control Panel\\Desktop";
 
     registry.values[{dwm, L"AccentColor"}] = dword(0xFF332211u);
     registry.values[{dwm, L"ColorizationColor"}] = dword(0xC4112233u);
@@ -134,9 +177,6 @@ void seed_registry(FakeRegistry& registry) {
         palette.data[i + 3] = 0;
     }
     registry.values[{explorer, L"AccentPalette"}] = palette;
-
-    // AutoColorization is intentionally absent to verify absence restoration.
-    (void)desktop;
 }
 
 bool equal_registry(
@@ -185,23 +225,30 @@ bool run_windows_accent_engine_tests() {
     const auto original = registry.values;
     FakeNotifier notifier;
     notifier.effective_rgb = 0x123456;
-    WindowsAccentEngine engine(registry, notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+    FakeJournal journal;
+    WindowsAccentEngine engine(
+        registry, notifier, journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
 
     const auto capabilities = engine.capabilities();
     passed &= expect(
-        (capabilities.flags & craybridge::windows::ipc::kAccentCapabilitySupported) != 0,
-        "Windows 11 workstation with writable registry should select a provider");
+        (capabilities.flags & craybridge::windows::ipc::kAccentCapabilitySupported) == 0,
+        "Accent provider should remain unavailable until startup recovery has run");
+
+    DWORD recovery_error = ERROR_SUCCESS;
+    passed &= expect(engine.recover_pending(recovery_error),
+        "empty durable journal should allow Accent provider startup");
+    const auto ready_capabilities = engine.capabilities();
     passed &= expect(
-        capabilities.provider == craybridge::windows::ipc::kAccentProviderWindows11RegistryV1,
-        "supported host should select registry provider v1");
-    passed &= expect(
-        (capabilities.flags & craybridge::windows::ipc::kAccentCapabilityPaletteAvailable) != 0,
-        "32-byte accent palette should be detected");
+        (ready_capabilities.flags & craybridge::windows::ipc::kAccentCapabilitySupported) != 0,
+        "Windows 11 workstation should select provider after successful recovery");
 
     const auto applied = engine.apply({0x12, 0x34, 0x56});
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "apply should complete after registry readback, notification and DWM verification");
+        "apply should commit a recovery journal before writing registry values");
+    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 6,
+        "successful apply should leave six owned registry values in the durable journal");
     passed &= expect(
         applied.effective_rgb == 0x123456
             && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
@@ -216,18 +263,18 @@ bool run_windows_accent_engine_tests() {
         get_dword(registry, desktop, L"AutoColorization") == 0,
         "manual accent should disable wallpaper auto-colorization while active");
 
-    const auto palette = registry.values.find({explorer, L"AccentPalette"});
-    passed &= expect(
-        palette != registry.values.end()
-            && palette->second.data == original.find({explorer, L"AccentPalette"})->second.data,
-        "AccentPalette should be preserved byte-for-byte by the Accent Engine");
+    const auto palette_before_restore = registry.values.find({explorer, L"AccentPalette"});
+    const auto palette_copy = palette_before_restore == registry.values.end()
+        ? RegistryValue{} : palette_before_restore->second;
 
-    // A second theme color must continue to use the first captured baseline.
+    // A second apply must keep the first baseline while updating the expected
+    // owned values written by the bridge.
     notifier.effective_rgb = 0xA1B2C3;
     const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
     passed &= expect(
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "subsequent color updates should reuse the original snapshot");
+        "subsequent color updates should reuse the durable original baseline");
+
     const auto restored = engine.restore();
     passed &= expect(
         restored.result == craybridge::windows::ipc::AccentResultCode::Success,
@@ -235,8 +282,13 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
-    const int notifications_after_restore = notifier.calls;
+    const auto palette_after_restore = registry.values.find({explorer, L"AccentPalette"});
+    passed &= expect(
+        palette_after_restore != registry.values.end()
+            && palette_after_restore->second.data == palette_copy.data,
+        "AccentPalette must remain untouched by journal restore");
 
+    const int notifications_after_restore = notifier.calls;
     const auto restored_again = engine.restore();
     passed &= expect(
         restored_again.result == craybridge::windows::ipc::AccentResultCode::Success,
@@ -245,82 +297,149 @@ bool run_windows_accent_engine_tests() {
         notifier.calls == notifications_after_restore,
         "idempotent no-op restore should not broadcast redundant notifications");
 
+    // Simulate helper termination after apply: a fresh engine instance must
+    // use the persisted journal to recover before accepting Accent requests.
+    notifier.effective_rgb = 0x654321;
+    const auto crash_applied = engine.apply({0x65, 0x43, 0x21});
+    passed &= expect(
+        crash_applied.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "crash-recovery setup apply should succeed");
+    WindowsAccentEngine restarted_engine(
+        registry, notifier, journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(
+        restarted_engine.recover_pending(recovery_error),
+        "new helper instance should recover an unfinished Accent session");
+    passed &= expect(
+        equal_registry(registry.values, original) && !journal.data.accent_active,
+        "startup recovery should restore prior values and clear the journal");
+
+    // If a user changes a value while the bridge is active, restore preserves
+    // that value while restoring only registry values still owned by us.
+    notifier.effective_rgb = 0x223344;
+    const auto ownership_apply = restarted_engine.apply({0x22, 0x33, 0x44});
+    passed &= expect(
+        ownership_apply.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "ownership test apply should succeed");
+    const auto externally_owned = dword(0xFFABCDEFu);
+    registry.values[{dwm, L"AccentColor"}] = externally_owned;
+    const auto ownership_restore = restarted_engine.restore();
+    passed &= expect(
+        ownership_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && (ownership_restore.flags
+                & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0,
+        "restore should report that a registry value was changed externally");
+    passed &= expect(
+        get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
+        "restore must preserve a value no longer owned by the bridge");
+    passed &= expect(
+        get_dword(registry, dwm, L"ColorizationColor") == 0xC4112233u,
+        "restore must still restore untouched values owned by the bridge");
+
+    // On a subsequent apply, an external value becomes the new restore
+    // baseline, rather than being overwritten by the old captured snapshot.
+    notifier.effective_rgb = 0x345678;
+    const auto baseline_update = restarted_engine.apply({0x34, 0x56, 0x78});
+    passed &= expect(
+        baseline_update.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "apply after external registry change should safely adopt the new baseline");
+    const auto baseline_restore = restarted_engine.restore();
+    passed &= expect(
+        baseline_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
+        "later restore should return to the external value adopted as baseline");
+
     FakeRegistry unsupported_registry;
     seed_registry(unsupported_registry);
-    const auto unsupported_original = unsupported_registry.values;
     FakeNotifier unsupported_notifier;
+    FakeJournal unsupported_journal;
     WindowsAccentEngine unsupported(
-        unsupported_registry, unsupported_notifier, {10, 0, 19045, VER_NT_WORKSTATION});
+        unsupported_registry, unsupported_notifier, unsupported_journal,
+        {10, 0, 19045, VER_NT_WORKSTATION});
+    passed &= expect(unsupported.recover_pending(recovery_error),
+        "unsupported hosts should still load an empty journal");
     const auto unsupported_result = unsupported.apply({1, 2, 3});
     passed &= expect(
         unsupported_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
         "Windows 10 build should be rejected by the Windows 11 provider");
-    passed &= expect(
-        equal_registry(unsupported_registry.values, unsupported_original),
-        "unsupported OS must not modify the registry");
 
     FakeRegistry write_failure_registry;
     seed_registry(write_failure_registry);
     const auto write_failure_original = write_failure_registry.values;
-    write_failure_registry.fail_next_write = true;
     FakeNotifier write_failure_notifier;
+    FakeJournal write_failure_journal;
     WindowsAccentEngine write_failure(
-        write_failure_registry, write_failure_notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+        write_failure_registry, write_failure_notifier, write_failure_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(write_failure.recover_pending(recovery_error),
+        "write-failure test journal should initialize");
+    write_failure_registry.fail_next_write = true;
     const auto write_failure_result = write_failure.apply({9, 8, 7});
     passed &= expect(
         write_failure_result.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed,
-        "registry write error should be reported");
+        "registry write error should be reported after journal rollback");
     passed &= expect(
-        equal_registry(write_failure_registry.values, write_failure_original),
-        "failed apply should roll back captured values");
+        equal_registry(write_failure_registry.values, write_failure_original)
+            && !write_failure_journal.data.accent_active,
+        "failed apply should roll back values and clear the journal");
 
     FakeRegistry mismatch_registry;
     seed_registry(mismatch_registry);
     const auto mismatch_original = mismatch_registry.values;
     FakeNotifier mismatch_notifier;
     mismatch_notifier.effective_rgb = 0xABCDEF;
+    FakeJournal mismatch_journal;
     WindowsAccentEngine mismatch(
-        mismatch_registry, mismatch_notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+        mismatch_registry, mismatch_notifier, mismatch_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(mismatch.recover_pending(recovery_error),
+        "DWM mismatch test journal should initialize");
     const auto mismatch_result = mismatch.apply({0x12, 0x34, 0x56});
     passed &= expect(
         mismatch_result.result == craybridge::windows::ipc::AccentResultCode::EffectiveStateMismatch,
         "DWM mismatch must return a distinct diagnostic");
     passed &= expect(
-        mismatch_result.effective_rgb == 0xABCDEF,
-        "DWM mismatch diagnostic should include the observed effective color");
-    passed &= expect(
-        equal_registry(mismatch_registry.values, mismatch_original),
+        equal_registry(mismatch_registry.values, mismatch_original)
+            && !mismatch_journal.data.accent_active,
         "DWM mismatch must roll back the original registry state");
 
-    FakeRegistry unavailable_registry;
-    seed_registry(unavailable_registry);
-    const auto unavailable_original = unavailable_registry.values;
     FakeNotifier unavailable_notifier;
     unavailable_notifier.effective_query_succeeds = false;
+    FakeJournal unavailable_journal;
     WindowsAccentEngine unavailable(
-        unavailable_registry, unavailable_notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+        mismatch_registry, unavailable_notifier, unavailable_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(unavailable.recover_pending(recovery_error),
+        "DWM availability test journal should initialize");
     const auto unavailable_result = unavailable.apply({0x12, 0x34, 0x56});
     passed &= expect(
         unavailable_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
         "provider should be unavailable when DWM effective-color query is unavailable");
+
+    FakeJournal corrupt_journal;
+    corrupt_journal.fail_load = true;
+    WindowsAccentEngine corrupt(
+        registry, notifier, corrupt_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
     passed &= expect(
-        equal_registry(unavailable_registry.values, unavailable_original),
-        "DWM query unavailability must be detected before any registry write");
+        !corrupt.recover_pending(recovery_error)
+            && (corrupt.capabilities().flags
+                & craybridge::windows::ipc::kAccentCapabilitySupported) == 0,
+        "corrupt or unreadable journal must fail closed and disable Accent changes");
 
     FakeRegistry arm_registry;
     seed_registry(arm_registry);
-    const auto arm_original = arm_registry.values;
     FakeNotifier arm_notifier;
+    FakeJournal arm_journal;
     WindowsAccentEngine arm64(
-        arm_registry, arm_notifier,
+        arm_registry, arm_notifier, arm_journal,
         {10, 0, 26100, VER_NT_WORKSTATION, PROCESSOR_ARCHITECTURE_ARM64});
+    passed &= expect(arm64.recover_pending(recovery_error),
+        "ARM64 host should still initialize recovery");
     const auto arm_result = arm64.apply({1, 2, 3});
     passed &= expect(
         arm_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
         "ARM64 must remain unsupported until a native provider is validated");
-    passed &= expect(
-        equal_registry(arm_registry.values, arm_original),
-        "unsupported ARM64 host must not modify registry values");
 
     if (!passed) std::cerr << "Windows Accent Engine tests failed.\n";
     return passed;

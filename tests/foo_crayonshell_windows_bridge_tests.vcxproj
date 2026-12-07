@@ -56,6 +56,8 @@
     <ClCompile Include="..\src\component\agent_process.cpp" />
     <ClCompile Include="..\src\component\http_service.cpp" />
     <ClCompile Include="..\src\agent\windows_accent_engine.cpp" />
+    <ClCompile Include="..\src\agent\recovery_journal.cpp" />
+    <ClCompile Include="recovery_journal_tests.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

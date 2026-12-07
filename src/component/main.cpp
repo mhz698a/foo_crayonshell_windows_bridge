@@ -262,6 +262,8 @@ http::Response handle_request(
                 + "},\"registryAccess\":" + (registry_access ? "true" : "false")
                 + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
                 + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
+                + ",\"recoveryReady\":"
+                + ((capabilities.flags & ipc::kAccentCapabilityRecoveryReady) ? "true" : "false")
                 + "}"
         };
     }
@@ -333,7 +335,16 @@ http::Response handle_request(
                     + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
             };
         }
-        return {200, "{\"success\":true,\"status\":\"restored\"}"};
+        const bool external_changes_preserved =
+            (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
+        return {
+            200,
+            std::string("{\"success\":true,\"status\":\"")
+                + (external_changes_preserved
+                    ? "restored-with-external-changes" : "restored")
+                + "\",\"externalChangesPreserved\":"
+                + (external_changes_preserved ? "true" : "false") + "}"
+        };
     }
 
 
@@ -470,11 +481,14 @@ private:
             ? std::filesystem::path{}
             : component_directory / L"tools" / L"CrayonShell.WindowsAgent.exe";
 
+        const auto recovery_journal = profile_root
+            / L"foo_crayonshell_windows_bridge" / L"recovery.bin";
         unsigned long agent_error = ERROR_SUCCESS;
-        if (helper_path.empty() || !agent.start(helper_path, agent_error)) {
+        if (helper_path.empty()
+            || !agent.start(helper_path, recovery_journal, agent_error)) {
             OutputDebugStringA(
                 "foo_crayonshell_windows_bridge: Windows helper is unavailable; "
-                "HTTP health endpoints will report agentDisconnected.\n");
+                "the supervisor will retry while the local service remains available.\n");
         }
 
         if (shutting_down_.load()) {
@@ -503,14 +517,38 @@ private:
             return;
         }
 
+        auto next_descriptor_refresh =
+            std::chrono::steady_clock::now() + std::chrono::hours(6);
         std::unique_lock<std::mutex> lock(mutex_);
         while (!condition_.wait_for(
-            lock, std::chrono::hours(6), [this] { return shutting_down_.load(); })) {
+            lock, std::chrono::seconds(2), [this] { return shutting_down_.load(); })) {
             lock.unlock();
-            unsigned long refresh_error = ERROR_SUCCESS;
-            if (!descriptor.publish(started.port, started.bearer_token, refresh_error)) {
-                OutputDebugStringA(
-                    "foo_crayonshell_windows_bridge: service descriptor refresh failed.\n");
+
+            bool agent_healthy = agent.connected();
+            if (agent_healthy) {
+                unsigned long ping_error = ERROR_SUCCESS;
+                agent_healthy = agent.ping(ping_error);
+            }
+            if (!agent_healthy && !shutting_down_.load()) {
+                agent.stop();
+                unsigned long restart_error = ERROR_SUCCESS;
+                if (!agent.start(helper_path, recovery_journal, restart_error)) {
+                    OutputDebugStringA(
+                        "foo_crayonshell_windows_bridge: Windows helper restart failed; "
+                        "the supervisor will retry.\n");
+                }
+            }
+
+            if (!shutting_down_.load()
+                && std::chrono::steady_clock::now() >= next_descriptor_refresh) {
+                unsigned long refresh_error = ERROR_SUCCESS;
+                if (!descriptor.publish(
+                        started.port, started.bearer_token, refresh_error)) {
+                    OutputDebugStringA(
+                        "foo_crayonshell_windows_bridge: service descriptor refresh failed.\n");
+                }
+                next_descriptor_refresh =
+                    std::chrono::steady_clock::now() + std::chrono::hours(6);
             }
             lock.lock();
         }

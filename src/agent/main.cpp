@@ -74,13 +74,28 @@ std::filesystem::path executable_directory() {
     return std::filesystem::path(std::wstring_view(path.data(), length)).parent_path();
 }
 
-int run_agent(std::wstring_view pipe_name) {
+int run_agent(
+    std::wstring_view pipe_name,
+    const std::filesystem::path& journal_path) {
     using namespace craybridge::windows;
     using ipc::MessageType;
 
-    if (!is_expected_pipe(pipe_name)) {
-        std::wcerr << L"Invalid bridge pipe name.\n";
+    if (!is_expected_pipe(pipe_name) || journal_path.empty()
+        || !journal_path.is_absolute()) {
+        std::wcerr << L"Invalid bridge startup arguments.\n";
         return kInvalidArgumentsExitCode;
+    }
+
+    WindowsRegistryStore registry;
+    WindowsSettingsNotifier notifier;
+    WindowsRecoveryJournalStore journal(journal_path);
+    WindowsAccentEngine accent(
+        registry, notifier, journal, detect_windows_version());
+    DWORD recovery_error = ERROR_SUCCESS;
+    if (!accent.recover_pending(recovery_error)) {
+        OutputDebugStringA(
+            "CrayonShell.WindowsAgent: Accent recovery journal could not be "
+            "recovered; Accent Color requests will fail closed.\n");
     }
 
     std::wstring name(pipe_name);
@@ -103,10 +118,6 @@ int run_agent(std::wstring_view pipe_name) {
         ::CloseHandle(pipe);
         return kPipeFailureExitCode;
     }
-
-    WindowsRegistryStore registry;
-    WindowsSettingsNotifier notifier;
-    WindowsAccentEngine accent(registry, notifier, detect_windows_version());
 
     TaskbarTintEngine taskbar_tint;
     unsigned long taskbar_start_error = ERROR_SUCCESS;
@@ -260,11 +271,14 @@ int wmain(int argc, wchar_t* argv[]) {
         return 0;
     }
 
-    if (argc == 3 && std::wstring_view(argv[1]) == L"--pipe") {
-        return run_agent(argv[2]);
+    if (argc == 5
+        && std::wstring_view(argv[1]) == L"--pipe"
+        && std::wstring_view(argv[3]) == L"--journal") {
+        return run_agent(argv[2], std::filesystem::path(argv[4]));
     }
 
     std::wcerr
-        << L"Usage: CrayonShell.WindowsAgent.exe --version | --pipe <local-pipe>\n";
+        << L"Usage: CrayonShell.WindowsAgent.exe --version | "
+        << L"--pipe <local-pipe> --journal <absolute-path>\n";
     return kInvalidArgumentsExitCode;
 }

@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <winternl.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -32,13 +33,12 @@ struct ValueSpec {
     const wchar_t* name;
 };
 
-constexpr std::array<ValueSpec, 7> kCapturedValues{{
+constexpr std::array<ValueSpec, 6> kAccentTargets{{
     {kDwmKey, L"AccentColor"},
     {kDwmKey, L"ColorizationColor"},
     {kDwmKey, L"ColorizationAfterglow"},
     {kExplorerAccentKey, L"AccentColorMenu"},
     {kExplorerAccentKey, L"StartColorMenu"},
-    {kExplorerAccentKey, L"AccentPalette"},
     {kDesktopKey, L"AutoColorization"}
 }};
 
@@ -335,8 +335,132 @@ WindowsVersionInfo detect_windows_version() noexcept {
 WindowsAccentEngine::WindowsAccentEngine(
     IRegistryStore& registry,
     IWindowsSettingsNotifier& notifier,
+    IRecoveryJournalStore& journal,
     WindowsVersionInfo version) noexcept
-    : registry_(registry), notifier_(notifier), version_(version) {}
+    : registry_(registry), notifier_(notifier), journal_(journal),
+      version_(version) {}
+
+bool WindowsAccentEngine::validate_journal(
+    const RecoveryJournalData& data) const noexcept {
+    if (!data.accent_active || data.accent_entries.size() != kAccentTargets.size()) {
+        return false;
+    }
+
+    for (const auto& target : kAccentTargets) {
+        const auto matches = std::count_if(
+            data.accent_entries.begin(), data.accent_entries.end(),
+            [&target](const RecoveryJournalEntry& entry) {
+                return entry.key_path == target.key
+                    && entry.value_name == target.name;
+            });
+        if (matches != 1) return false;
+    }
+
+    for (const auto& entry : data.accent_entries) {
+        if (!entry.original.exists
+            && (entry.original.type != REG_NONE || !entry.original.data.empty())) {
+            return false;
+        }
+        if (entry.original.data.size() > 64 * 1024
+            || !entry.expected.exists
+            || entry.expected.type != REG_DWORD
+            || entry.expected.data.size() != sizeof(std::uint32_t)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WindowsAccentEngine::restore_journal(
+    DWORD& error_code,
+    bool& ownership_conflict,
+    bool& changed) noexcept {
+    ownership_conflict = false;
+    changed = false;
+
+    RecoveryJournalData data;
+    if (!journal_.load(data, error_code)) return false;
+    if (!data.accent_active) {
+        error_code = ERROR_SUCCESS;
+        return true;
+    }
+    if (!validate_journal(data)) {
+        error_code = ERROR_INVALID_DATA;
+        return false;
+    }
+
+    bool success = true;
+    DWORD first_error = ERROR_SUCCESS;
+    for (const auto& entry : data.accent_entries) {
+        RegistryValue current;
+        DWORD current_error = ERROR_SUCCESS;
+        if (!registry_.read(
+                entry.key_path, entry.value_name, current, current_error)) {
+            success = false;
+            if (first_error == ERROR_SUCCESS) first_error = current_error;
+            continue;
+        }
+
+        if (same_value(current, entry.expected)) {
+            if (same_value(current, entry.original)) continue;
+
+            const bool restored = entry.original.exists
+                ? registry_.write(
+                    entry.key_path, entry.value_name, entry.original.type,
+                    entry.original.data.empty() ? nullptr : entry.original.data.data(),
+                    entry.original.data.size(), current_error)
+                : registry_.erase(entry.key_path, entry.value_name, current_error);
+            if (!restored) {
+                success = false;
+                if (first_error == ERROR_SUCCESS) first_error = current_error;
+                continue;
+            }
+
+            RegistryValue readback;
+            if (!registry_.read(
+                    entry.key_path, entry.value_name, readback, current_error)
+                || !same_value(readback, entry.original)) {
+                success = false;
+                if (first_error == ERROR_SUCCESS) {
+                    first_error = current_error == ERROR_SUCCESS
+                        ? ERROR_INVALID_DATA : current_error;
+                }
+                continue;
+            }
+            changed = true;
+        } else if (!same_value(current, entry.original)) {
+            // Windows or the user changed this value after our last write.
+            // It no longer belongs to the bridge, so preserve it.
+            ownership_conflict = true;
+        }
+    }
+
+    if (!success) {
+        error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+        return false;
+    }
+
+    if (changed && !notifier_.notify(first_error)) {
+        error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+        return false;
+    }
+
+    if (!journal_.clear(error_code)) return false;
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool WindowsAccentEngine::recover_pending(DWORD& error_code) noexcept {
+    bool ownership_conflict = false;
+    bool changed = false;
+    if (!restore_journal(error_code, ownership_conflict, changed)) {
+        recovery_ready_ = false;
+        return false;
+    }
+    recovery_ready_ = true;
+    error_code = ERROR_SUCCESS;
+    return true;
+}
 
 ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
     ipc::AccentCapabilitiesPayload output{};
@@ -348,6 +472,7 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
     const bool native_x64 = version_.native_architecture == PROCESSOR_ARCHITECTURE_AMD64;
     const bool windows_11 = version_.major == 10 && version_.build >= 22000;
     if (windows_11) output.flags |= ipc::kAccentCapabilityWindows11;
+    if (recovery_ready_) output.flags |= ipc::kAccentCapabilityRecoveryReady;
     if (workstation) output.flags |= ipc::kAccentCapabilityWorkstation;
     if (native_x64) output.flags |= ipc::kAccentCapabilityNativeX64;
 
@@ -372,86 +497,12 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
         output.flags |= ipc::kAccentCapabilityPaletteAvailable;
     }
 
-    if (windows_11 && workstation && native_x64 && registry_access
-        && dwm_query_available) {
+    if (recovery_ready_ && windows_11 && workstation && native_x64
+        && registry_access && dwm_query_available) {
         output.flags |= ipc::kAccentCapabilitySupported;
         output.provider = ipc::kAccentProviderWindows11RegistryV1;
     }
     return output;
-}
-
-const RegistryValue* WindowsAccentEngine::original_value(
-    std::wstring_view key_path,
-    std::wstring_view value_name) const noexcept {
-    for (const auto& item : snapshot_) {
-        if (item.key_path == key_path && item.value_name == value_name) {
-            return &item.value;
-        }
-    }
-    return nullptr;
-}
-
-bool WindowsAccentEngine::capture_snapshot(DWORD& error_code) noexcept {
-    if (snapshot_active_) {
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
-
-    std::vector<SnapshotEntry> captured;
-    try {
-        captured.reserve(kCapturedValues.size());
-        for (const auto& spec : kCapturedValues) {
-            SnapshotEntry entry;
-            entry.key_path = spec.key;
-            entry.value_name = spec.name;
-            if (!registry_.read(entry.key_path, entry.value_name, entry.value, error_code)) {
-                return false;
-            }
-            captured.push_back(std::move(entry));
-        }
-    } catch (...) {
-        error_code = ERROR_NOT_ENOUGH_MEMORY;
-        return false;
-    }
-
-    snapshot_ = std::move(captured);
-    snapshot_active_ = true;
-    error_code = ERROR_SUCCESS;
-    return true;
-}
-
-bool WindowsAccentEngine::restore_snapshot(DWORD& error_code) noexcept {
-    if (!snapshot_active_) {
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
-
-    bool success = true;
-    DWORD first_error = ERROR_SUCCESS;
-    for (const auto& entry : snapshot_) {
-        DWORD current_error = ERROR_SUCCESS;
-        const bool restored = entry.value.exists
-            ? registry_.write(
-                entry.key_path, entry.value_name, entry.value.type,
-                entry.value.data.empty() ? nullptr : entry.value.data.data(),
-                entry.value.data.size(), current_error)
-            : registry_.erase(entry.key_path, entry.value_name, current_error);
-        if (!restored) {
-            success = false;
-            if (first_error == ERROR_SUCCESS) first_error = current_error;
-        }
-    }
-
-    if (success && !notifier_.notify(first_error)) success = false;
-    if (success) {
-        snapshot_.clear();
-        snapshot_active_ = false;
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
-
-    error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
-    return false;
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
@@ -462,6 +513,12 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         | (static_cast<std::uint32_t>(color.green) << 8)
         | static_cast<std::uint32_t>(color.blue);
 
+    if (!recovery_ready_) {
+        result.result = ipc::AccentResultCode::RestoreFailed;
+        result.win32_error = ERROR_INVALID_STATE;
+        return result;
+    }
+
     const auto capability = capabilities();
     if ((capability.flags & ipc::kAccentCapabilitySupported) == 0) {
         result.result = ipc::AccentResultCode::Unsupported;
@@ -470,133 +527,200 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
     }
 
     DWORD error = ERROR_SUCCESS;
-    if (!capture_snapshot(error)) {
-        result.result = ipc::AccentResultCode::RegistryReadFailed;
+    RecoveryJournalData journal_data;
+    if (!journal_.load(journal_data, error)) {
+        result.result = ipc::AccentResultCode::RestoreFailed;
         result.win32_error = error;
         return result;
     }
 
-    std::vector<SnapshotEntry> targets;
     try {
-        const auto* colorization = original_value(kDwmKey, L"ColorizationColor");
-        const auto* afterglow = original_value(kDwmKey, L"ColorizationAfterglow");
+        if (journal_data.accent_active) {
+            if (!validate_journal(journal_data)) {
+                result.result = ipc::AccentResultCode::RestoreFailed;
+                result.win32_error = ERROR_INVALID_DATA;
+                return result;
+            }
+
+            // A mismatch means Windows or the user changed this value since
+            // the previous apply. Adopt that value as the new restore baseline.
+            for (auto& entry : journal_data.accent_entries) {
+                RegistryValue current;
+                if (!registry_.read(
+                        entry.key_path, entry.value_name, current, error)) {
+                    result.result = ipc::AccentResultCode::RegistryReadFailed;
+                    result.win32_error = error;
+                    return result;
+                }
+                if (!same_value(current, entry.expected)) {
+                    entry.original = std::move(current);
+                }
+            }
+        } else {
+            journal_data.accent_entries.clear();
+            journal_data.accent_entries.reserve(kAccentTargets.size());
+            for (const auto& target : kAccentTargets) {
+                RecoveryJournalEntry entry;
+                entry.key_path = target.key;
+                entry.value_name = target.name;
+                if (!registry_.read(
+                        entry.key_path, entry.value_name, entry.original, error)) {
+                    result.result = ipc::AccentResultCode::RegistryReadFailed;
+                    result.win32_error = error;
+                    return result;
+                }
+                journal_data.accent_entries.push_back(std::move(entry));
+            }
+        }
+
+        const auto find_baseline = [&journal_data](
+            std::wstring_view key, std::wstring_view name) -> const RegistryValue* {
+            for (const auto& entry : journal_data.accent_entries) {
+                if (entry.key_path == key && entry.value_name == name) {
+                    return &entry.original;
+                }
+            }
+            return nullptr;
+        };
+
+        const auto* colorization = find_baseline(kDwmKey, L"ColorizationColor");
+        const auto* afterglow = find_baseline(kDwmKey, L"ColorizationAfterglow");
         const auto colorization_alpha = static_cast<std::uint8_t>(
             read_dword(colorization, 0xC4000000u) >> 24);
         const auto afterglow_alpha = static_cast<std::uint8_t>(
             read_dword(afterglow, 0xC4000000u) >> 24);
 
-        targets.reserve(6);
-        targets.push_back({kDwmKey, L"AccentColor",
-            make_dword_value(to_abgr(color))});
-        targets.push_back({kDwmKey, L"ColorizationColor",
-            make_dword_value(to_argb(color, colorization_alpha))});
-        targets.push_back({kDwmKey, L"ColorizationAfterglow",
-            make_dword_value(to_argb(color, afterglow_alpha))});
-        targets.push_back({kExplorerAccentKey, L"AccentColorMenu",
-            make_dword_value(to_abgr(color))});
-        targets.push_back({kExplorerAccentKey, L"StartColorMenu",
-            make_dword_value(to_abgr(color))});
+        const std::array<RecoveryJournalEntry, 6> targets{{
+            {kDwmKey, L"AccentColor", {},
+                make_dword_value(to_abgr(color))},
+            {kDwmKey, L"ColorizationColor", {},
+                make_dword_value(to_argb(color, colorization_alpha))},
+            {kDwmKey, L"ColorizationAfterglow", {},
+                make_dword_value(to_argb(color, afterglow_alpha))},
+            {kExplorerAccentKey, L"AccentColorMenu", {},
+                make_dword_value(to_abgr(color))},
+            {kExplorerAccentKey, L"StartColorMenu", {},
+                make_dword_value(to_abgr(color))},
+            {kDesktopKey, L"AutoColorization", {},
+                make_dword_value(0)}
+        }};
 
-        targets.push_back({kDesktopKey, L"AutoColorization", make_dword_value(0)});
+        for (const auto& target : targets) {
+            auto found = std::find_if(
+                journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
+                [&target](const RecoveryJournalEntry& entry) {
+                    return entry.key_path == target.key_path
+                        && entry.value_name == target.value_name;
+                });
+            if (found == journal_data.accent_entries.end()) {
+                result.result = ipc::AccentResultCode::RestoreFailed;
+                result.win32_error = ERROR_INVALID_DATA;
+                return result;
+            }
+            found->expected = target.expected;
+        }
+
+        journal_data.accent_active = true;
+        if (!journal_.save(journal_data, error)) {
+            result.result = ipc::AccentResultCode::RestoreFailed;
+            result.win32_error = error;
+            return result;
+        }
+
+        const auto rollback = [this, &result](ipc::AccentResultCode failure,
+                                               DWORD original_error) {
+            DWORD restore_error = ERROR_SUCCESS;
+            bool conflict = false;
+            bool changed = false;
+            if (!restore_journal(restore_error, conflict, changed)) {
+                recovery_ready_ = false;
+                result.result = ipc::AccentResultCode::RestoreFailed;
+                result.win32_error = restore_error;
+                return;
+            }
+            recovery_ready_ = true;
+            result.result = failure;
+            result.win32_error = original_error;
+            if (conflict) result.flags |= ipc::kAccentResultOwnershipConflict;
+        };
+
+        for (const auto& target : targets) {
+            if (!registry_.write(
+                    target.key_path, target.value_name, target.expected.type,
+                    target.expected.data.data(), target.expected.data.size(), error)) {
+                rollback(ipc::AccentResultCode::RegistryWriteFailed, error);
+                return result;
+            }
+        }
+
+        for (const auto& target : targets) {
+            RegistryValue actual;
+            if (!registry_.read(
+                    target.key_path, target.value_name, actual, error)
+                || !same_value(actual, target.expected)) {
+                const DWORD readback_error = error == ERROR_SUCCESS
+                    ? ERROR_INVALID_DATA : error;
+                rollback(ipc::AccentResultCode::ReadbackMismatch, readback_error);
+                return result;
+            }
+        }
+        result.flags |= ipc::kAccentResultReadbackVerified;
+
+        if (!notifier_.notify(error)) {
+            rollback(ipc::AccentResultCode::NotificationFailed, error);
+            return result;
+        }
+        result.flags |= ipc::kAccentResultNotificationSent;
+
+        std::uint32_t effective_rgb = 0;
+        bool effective_match = false;
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (!notifier_.read_effective_color(effective_rgb, error)) {
+                rollback(ipc::AccentResultCode::EffectiveStateUnavailable, error);
+                result.effective_rgb = effective_rgb;
+                return result;
+            }
+            if (effective_rgb == result.applied_rgb) {
+                effective_match = true;
+                break;
+            }
+            if (attempt != 4) ::Sleep(50);
+        }
+
+        result.effective_rgb = effective_rgb;
+        if (!effective_match) {
+            rollback(ipc::AccentResultCode::EffectiveStateMismatch, ERROR_INVALID_DATA);
+            return result;
+        }
+
+        result.flags |= ipc::kAccentResultEffectiveStateVerified;
+        result.flags |= ipc::kAccentResultSnapshotActive;
+        result.result = ipc::AccentResultCode::Success;
+        result.win32_error = ERROR_SUCCESS;
+        return result;
     } catch (...) {
         result.result = ipc::AccentResultCode::RegistryWriteFailed;
         result.win32_error = ERROR_NOT_ENOUGH_MEMORY;
         return result;
     }
-
-    for (const auto& target : targets) {
-        if (!registry_.write(
-                target.key_path, target.value_name, target.value.type,
-                target.value.data.empty() ? nullptr : target.value.data.data(),
-                target.value.data.size(), error)) {
-            DWORD restore_error = ERROR_SUCCESS;
-            if (!restore_snapshot(restore_error)) {
-                result.result = ipc::AccentResultCode::RestoreFailed;
-                result.win32_error = restore_error;
-            } else {
-                result.result = ipc::AccentResultCode::RegistryWriteFailed;
-                result.win32_error = error;
-            }
-            return result;
-        }
-    }
-
-    bool readback_matches = true;
-    for (const auto& target : targets) {
-        RegistryValue actual;
-        if (!registry_.read(target.key_path, target.value_name, actual, error)
-            || !same_value(actual, target.value)) {
-            readback_matches = false;
-            break;
-        }
-    }
-    if (!readback_matches) {
-        DWORD restore_error = ERROR_SUCCESS;
-        const bool restored = restore_snapshot(restore_error);
-        result.result = restored
-            ? ipc::AccentResultCode::ReadbackMismatch
-            : ipc::AccentResultCode::RestoreFailed;
-        result.win32_error = restored ? ERROR_INVALID_DATA : restore_error;
-        return result;
-    }
-    result.flags |= ipc::kAccentResultReadbackVerified;
-
-    if (!notifier_.notify(error)) {
-        DWORD restore_error = ERROR_SUCCESS;
-        const bool restored = restore_snapshot(restore_error);
-        result.result = restored
-            ? ipc::AccentResultCode::NotificationFailed
-            : ipc::AccentResultCode::RestoreFailed;
-        result.win32_error = restored ? error : restore_error;
-        return result;
-    }
-
-    result.flags |= ipc::kAccentResultNotificationSent;
-
-    std::uint32_t effective_rgb = 0;
-    bool effective_match = false;
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (!notifier_.read_effective_color(effective_rgb, error)) {
-            DWORD restore_error = ERROR_SUCCESS;
-            const bool restored = restore_snapshot(restore_error);
-            result.result = restored
-                ? ipc::AccentResultCode::EffectiveStateUnavailable
-                : ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = restored ? error : restore_error;
-            result.effective_rgb = effective_rgb;
-            return result;
-        }
-        if (effective_rgb == result.applied_rgb) {
-            effective_match = true;
-            break;
-        }
-        if (attempt != 4) ::Sleep(50);
-    }
-
-    result.effective_rgb = effective_rgb;
-    if (!effective_match) {
-        DWORD restore_error = ERROR_SUCCESS;
-        const bool restored = restore_snapshot(restore_error);
-        result.result = restored
-            ? ipc::AccentResultCode::EffectiveStateMismatch
-            : ipc::AccentResultCode::RestoreFailed;
-        result.win32_error = restored ? ERROR_INVALID_DATA : restore_error;
-        return result;
-    }
-    result.flags |= ipc::kAccentResultEffectiveStateVerified;
-    result.flags |= ipc::kAccentResultSnapshotActive;
-    result.result = ipc::AccentResultCode::Success;
-    result.win32_error = ERROR_SUCCESS;
-    return result;
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
     ipc::AccentResultPayload result{};
     result.windows_build = version_.build;
-    const bool had_active_snapshot = snapshot_active_;
-
+    RecoveryJournalData data;
     DWORD error = ERROR_SUCCESS;
-    if (!restore_snapshot(error)) {
+    if (!journal_.load(data, error)) {
+        result.result = ipc::AccentResultCode::RestoreFailed;
+        result.win32_error = error;
+        return result;
+    }
+    const bool had_active_journal = data.accent_active;
+
+    bool ownership_conflict = false;
+    bool changed = false;
+    if (!restore_journal(error, ownership_conflict, changed)) {
+        recovery_ready_ = false;
         result.result = ipc::AccentResultCode::RestoreFailed;
         result.win32_error = error;
         return result;
@@ -604,7 +728,13 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
 
     result.result = ipc::AccentResultCode::Success;
     result.win32_error = ERROR_SUCCESS;
-    if (had_active_snapshot) result.flags |= ipc::kAccentResultNotificationSent;
+    if (had_active_journal && changed) {
+        result.flags |= ipc::kAccentResultNotificationSent;
+    }
+    if (ownership_conflict) {
+        result.flags |= ipc::kAccentResultOwnershipConflict;
+    }
+    recovery_ready_ = true;
     return result;
 }
 

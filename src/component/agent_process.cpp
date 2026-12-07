@@ -243,6 +243,7 @@ AgentProcess::~AgentProcess() {
 
 bool AgentProcess::start(
     const std::filesystem::path& executable,
+    const std::filesystem::path& recovery_journal,
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     if (pipe_ != INVALID_HANDLE_VALUE || process_ != nullptr) {
@@ -251,6 +252,10 @@ bool AgentProcess::start(
     }
 
     try {
+        if (recovery_journal.empty() || !recovery_journal.is_absolute()) {
+            error_code = ERROR_INVALID_NAME;
+            return false;
+        }
         const DWORD attributes = ::GetFileAttributesW(executable.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES
             || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
@@ -285,11 +290,14 @@ bool AgentProcess::start(
         }
 
         std::wstring command;
-        command.reserve(executable.native().size() + pipe_name.size() + 32);
+        command.reserve(executable.native().size() + pipe_name.size()
+            + recovery_journal.native().size() + 64);
         command = L"\"";
         command += executable.native();
         command += L"\" --pipe \"";
         command += pipe_name;
+        command += L"\" --journal \"";
+        command += recovery_journal.native();
         command += L"\"";
 
         std::vector<wchar_t> mutable_command;
@@ -495,18 +503,14 @@ bool AgentProcess::query_taskbar_status(
 
 void AgentProcess::stop_locked() noexcept {
     if (pipe_ != INVALID_HANDLE_VALUE) {
+        // The helper owns a single orderly shutdown-and-restore operation.
         unsigned long ignored = ERROR_SUCCESS;
-        ipc::TaskbarStatusPayload taskbar_restore{};
-        (void)exchange_locked(
-            ipc::MessageType::RestoreTaskbarTint, nullptr, 0,
-            ipc::MessageType::TaskbarStatus, &taskbar_restore, sizeof(taskbar_restore), ignored);
-        ipc::AccentResultPayload restore_result{};
-        (void)exchange_locked(
-            ipc::MessageType::RestoreAccent, nullptr, 0,
-            ipc::MessageType::AccentResult, &restore_result, sizeof(restore_result), ignored);
-        (void)exchange_locked(
-            ipc::MessageType::Shutdown, nullptr, 0,
-            ipc::MessageType::Acknowledgement, nullptr, 0, ignored);
+        if (process_ != nullptr
+            && ::WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
+            (void)exchange_locked(
+                ipc::MessageType::Shutdown, nullptr, 0,
+                ipc::MessageType::Acknowledgement, nullptr, 0, ignored);
+        }
         ::CancelIoEx(pipe_, nullptr);
         ::DisconnectNamedPipe(pipe_);
         ::CloseHandle(pipe_);

@@ -48,6 +48,7 @@
   <ItemGroup>
     <ClCompile Include="src\agent\main.cpp" />
     <ClCompile Include="src\agent\windows_accent_engine.cpp" />
+    <ClCompile Include="src\agent\recovery_journal.cpp" />
     <ClCompile Include="src\agent\taskbar_tint_engine.cpp" />
     <ClInclude Include="src\shared\version.h" />
     <ClInclude Include="src\shared\agent_ipc_protocol.h" />

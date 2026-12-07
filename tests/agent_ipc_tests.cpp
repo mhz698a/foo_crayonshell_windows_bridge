@@ -11,9 +11,20 @@ bool run_agent_ipc_tests() {
     const auto helper = std::filesystem::current_path()
         / L"bin" / L"agent" / L"Release_x64" / L"CrayonShell.WindowsAgent.exe";
 
+    const auto journal = std::filesystem::temp_directory_path()
+        / L"CrayonShellWindowsBridgeTests"
+        / L"foo_crayonshell_windows_bridge" / L"recovery.bin";
+    std::error_code directory_error;
+    std::filesystem::create_directories(
+        journal.parent_path().parent_path(), directory_error);
+    if (directory_error) {
+        std::cerr << "Could not create the bridge test profile directory.\n";
+        return false;
+    }
+
     AgentProcess agent;
     unsigned long error = ERROR_SUCCESS;
-    if (!agent.start(helper, error)) {
+    if (!agent.start(helper, journal, error)) {
         std::cerr << "AgentProcess::start failed with Win32 error "
                   << error << ".\n";
         return false;
