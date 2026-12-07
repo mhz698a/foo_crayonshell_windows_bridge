@@ -8,6 +8,7 @@
 #endif
 
 #include <Windows.h>
+#include <dwmapi.h>
 #include <winternl.h>
 
 #include <array>
@@ -67,11 +68,11 @@ std::uint32_t to_abgr(RgbColor color) noexcept {
         | static_cast<std::uint32_t>(color.red);
 }
 
-std::uint32_t to_abgr(RgbColor color, std::uint8_t alpha) noexcept {
+std::uint32_t to_argb(RgbColor color, std::uint8_t alpha) noexcept {
     return (static_cast<std::uint32_t>(alpha) << 24)
-        | (static_cast<std::uint32_t>(color.blue) << 16)
+        | (static_cast<std::uint32_t>(color.red) << 16)
         | (static_cast<std::uint32_t>(color.green) << 8)
-        | static_cast<std::uint32_t>(color.red);
+        | static_cast<std::uint32_t>(color.blue);
 }
 
 bool same_value(const RegistryValue& left, const RegistryValue& right) noexcept {
@@ -283,6 +284,25 @@ bool WindowsSettingsNotifier::notify(DWORD& error_code) noexcept {
     return success;
 }
 
+bool WindowsSettingsNotifier::read_effective_color(
+    std::uint32_t& rgb,
+    DWORD& error_code) noexcept {
+    DWORD argb = 0;
+    BOOL opaque_blend = FALSE;
+    const HRESULT status = ::DwmGetColorizationColor(&argb, &opaque_blend);
+    if (FAILED(status)) {
+        error_code = static_cast<DWORD>(status);
+        return false;
+    }
+
+    // DwmGetColorizationColor returns 0xAARRGGBB. Normalize to 0xRRGGBB.
+    rgb = ((argb >> 16) & 0xffu) << 16
+        | ((argb >> 8) & 0xffu) << 8
+        | (argb & 0xffu);
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
 WindowsVersionInfo detect_windows_version() noexcept {
     struct ExtendedVersionInfo {
         ULONG size = sizeof(ExtendedVersionInfo);
@@ -337,6 +357,14 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
         && registry_.can_access(kDesktopKey);
     if (registry_access) output.flags |= ipc::kAccentCapabilityRegistryAccess;
 
+    std::uint32_t effective_color = 0;
+    DWORD dwm_error = ERROR_SUCCESS;
+    const bool dwm_query_available =
+        notifier_.read_effective_color(effective_color, dwm_error);
+    if (dwm_query_available) {
+        output.flags |= ipc::kAccentCapabilityDwmQueryAvailable;
+    }
+
     RegistryValue palette;
     DWORD ignored = ERROR_SUCCESS;
     if (registry_.read(kExplorerAccentKey, L"AccentPalette", palette, ignored)
@@ -344,7 +372,8 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
         output.flags |= ipc::kAccentCapabilityPaletteAvailable;
     }
 
-    if (windows_11 && workstation && native_x64 && registry_access) {
+    if (windows_11 && workstation && native_x64 && registry_access
+        && dwm_query_available) {
         output.flags |= ipc::kAccentCapabilitySupported;
         output.provider = ipc::kAccentProviderWindows11RegistryV1;
     }
@@ -460,9 +489,9 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         targets.push_back({kDwmKey, L"AccentColor",
             make_dword_value(to_abgr(color))});
         targets.push_back({kDwmKey, L"ColorizationColor",
-            make_dword_value(to_abgr(color, colorization_alpha))});
+            make_dword_value(to_argb(color, colorization_alpha))});
         targets.push_back({kDwmKey, L"ColorizationAfterglow",
-            make_dword_value(to_abgr(color, afterglow_alpha))});
+            make_dword_value(to_argb(color, afterglow_alpha))});
         targets.push_back({kExplorerAccentKey, L"AccentColorMenu",
             make_dword_value(to_abgr(color))});
         targets.push_back({kExplorerAccentKey, L"StartColorMenu",
@@ -523,6 +552,38 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
     }
 
     result.flags |= ipc::kAccentResultNotificationSent;
+
+    std::uint32_t effective_rgb = 0;
+    bool effective_match = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (!notifier_.read_effective_color(effective_rgb, error)) {
+            DWORD restore_error = ERROR_SUCCESS;
+            const bool restored = restore_snapshot(restore_error);
+            result.result = restored
+                ? ipc::AccentResultCode::EffectiveStateUnavailable
+                : ipc::AccentResultCode::RestoreFailed;
+            result.win32_error = restored ? error : restore_error;
+            result.effective_rgb = effective_rgb;
+            return result;
+        }
+        if (effective_rgb == result.applied_rgb) {
+            effective_match = true;
+            break;
+        }
+        if (attempt != 4) ::Sleep(50);
+    }
+
+    result.effective_rgb = effective_rgb;
+    if (!effective_match) {
+        DWORD restore_error = ERROR_SUCCESS;
+        const bool restored = restore_snapshot(restore_error);
+        result.result = restored
+            ? ipc::AccentResultCode::EffectiveStateMismatch
+            : ipc::AccentResultCode::RestoreFailed;
+        result.win32_error = restored ? ERROR_INVALID_DATA : restore_error;
+        return result;
+    }
+    result.flags |= ipc::kAccentResultEffectiveStateVerified;
     result.flags |= ipc::kAccentResultSnapshotActive;
     result.result = ipc::AccentResultCode::Success;
     result.win32_error = ERROR_SUCCESS;

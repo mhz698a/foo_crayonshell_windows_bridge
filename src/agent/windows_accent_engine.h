@@ -44,6 +44,7 @@ class IWindowsSettingsNotifier {
 public:
     virtual ~IWindowsSettingsNotifier() = default;
     virtual bool notify(DWORD& error_code) noexcept = 0;
+    virtual bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept = 0;
 };
 
 struct WindowsVersionInfo {

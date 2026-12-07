@@ -11,9 +11,10 @@ The first provider is `windows11-registry-v1`. It is selected only when all of t
 - The host reports Windows major version 10 with build 22000 or later.
 - The product type is a workstation, not Windows Server.
 - The native system architecture is AMD64/x64. ARM64 is rejected even when Windows can run the x64 helper under emulation.
+- The helper can query the active DWM color through `DwmGetColorizationColor`.
 - The current user can query and set values in the DWM, Explorer Accent and Desktop personalization keys.
 
-This is a conservative capability gate, not a claim that every later Windows build has been validated on a physical desktop. The runtime capability response reports the detected Windows build and whether the existing 32-byte AccentPalette value is available.
+This is a conservative capability gate, not a claim that every later Windows build has been validated on a physical desktop. The runtime capability response reports the detected Windows build, whether the existing 32-byte AccentPalette value is available and whether DWM effective-color querying is available.
 
 ## State captured and changed
 
@@ -37,9 +38,9 @@ The provider deliberately does not change `ColorPrevalence`, `EnableWindowColori
 
 - RGB input accepts only canonical `#RRGGBB`.
 - The first apply captures the original registry values. Subsequent theme color changes reuse that first snapshot.
-- Registry writes are followed by exact readback verification.
+- Registry writes are followed by exact readback verification. The helper then queries DWM's effective color with `DwmGetColorizationColor` (which reports `0xAARRGGBB`) and compares its normalized RGB channels to the requested color.
 - The helper broadcasts `WM_SETTINGCHANGE` for the DWM and Explorer Accent sections and `WM_THEMECHANGED` using bounded `SendMessageTimeoutW` calls.
-- A write, readback or notification failure triggers a best-effort rollback.
+- A write, registry readback, notification, unavailable DWM query or effective-color mismatch triggers a best-effort rollback. The HTTP response includes the observed effective RGB value for diagnostic mismatches.
 - Restore writes the captured type and bytes back, or deletes a value that was originally absent. Successful restore clears the in-memory snapshot; repeated restore is a no-op.
 
 All registry and shell notification work runs in the x64 helper, not in foobar2000's UI thread. No administrator elevation is requested.
@@ -66,4 +67,4 @@ The snapshot currently lives in helper memory. The helper attempts restoration o
 
 ## Test coverage
 
-Native tests use an injected fake registry and notifier. They verify provider gating including native ARM64 rejection, supported/unsupported OS behavior, color encoding, alpha preservation, palette preservation, preservation of values and types, restoration of absent values, repeated apply, idempotent restore and rollback after a write failure. The tests run in both Win32 and x64 test configurations; live IPC tests exercise the new typed messages without writing to the CI host registry.
+Native tests use an injected fake registry and notifier. They verify provider gating including native ARM64 rejection and DWM query availability, supported/unsupported OS behavior, color encoding, alpha preservation, palette preservation, effective-color confirmation/mismatch rollback, preservation of values and types, restoration of absent values, repeated apply, idempotent restore and rollback after a write failure. The tests run in both Win32 and x64 test configurations; live IPC tests exercise the new typed messages without writing to the CI host registry.

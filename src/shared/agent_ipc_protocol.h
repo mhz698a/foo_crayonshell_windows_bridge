@@ -29,7 +29,9 @@ enum class AccentResultCode : std::uint32_t {
     RegistryWriteFailed = 3,
     ReadbackMismatch = 4,
     NotificationFailed = 5,
-    RestoreFailed = 6
+    RestoreFailed = 6,
+    EffectiveStateUnavailable = 7,
+    EffectiveStateMismatch = 8
 };
 
 inline constexpr std::uint32_t kAccentProviderNone = 0;
@@ -41,11 +43,13 @@ inline constexpr std::uint32_t kAccentCapabilityRegistryAccess = 1u << 2;
 inline constexpr std::uint32_t kAccentCapabilityPaletteAvailable = 1u << 3;
 inline constexpr std::uint32_t kAccentCapabilitySupported = 1u << 4;
 inline constexpr std::uint32_t kAccentCapabilityNativeX64 = 1u << 5;
+inline constexpr std::uint32_t kAccentCapabilityDwmQueryAvailable = 1u << 6;
 
 inline constexpr std::uint32_t kAccentResultSnapshotActive = 1u << 0;
 inline constexpr std::uint32_t kAccentResultReadbackVerified = 1u << 1;
 inline constexpr std::uint32_t kAccentResultNotificationSent = 1u << 2;
 inline constexpr std::uint32_t kAccentResultPaletteUpdated = 1u << 3;
+inline constexpr std::uint32_t kAccentResultEffectiveStateVerified = 1u << 4;
 
 #pragma pack(push, 1)
 struct FrameHeader {
@@ -75,6 +79,7 @@ struct AccentResultPayload {
     std::uint32_t win32_error = 0;
     std::uint32_t windows_build = 0;
     std::uint32_t applied_rgb = 0;
+    std::uint32_t effective_rgb = 0;
     std::uint32_t flags = 0;
 };
 #pragma pack(pop)
@@ -82,7 +87,7 @@ struct AccentResultPayload {
 static_assert(sizeof(FrameHeader) == 16);
 static_assert(sizeof(AccentCapabilitiesPayload) == 20);
 static_assert(sizeof(AccentApplyPayload) == 4);
-static_assert(sizeof(AccentResultPayload) == 20);
+static_assert(sizeof(AccentResultPayload) == 24);
 
 inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept {
     switch (type) {

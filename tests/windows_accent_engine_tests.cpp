@@ -86,11 +86,19 @@ class FakeNotifier final : public IWindowsSettingsNotifier {
 public:
     int calls = 0;
     bool succeeds = true;
+    bool effective_query_succeeds = true;
+    std::uint32_t effective_rgb = 0;
 
     bool notify(DWORD& error_code) noexcept override {
         ++calls;
         error_code = succeeds ? ERROR_SUCCESS : ERROR_TIMEOUT;
         return succeeds;
+    }
+
+    bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept override {
+        rgb = effective_rgb;
+        error_code = effective_query_succeeds ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
+        return effective_query_succeeds;
     }
 };
 
@@ -176,6 +184,7 @@ bool run_windows_accent_engine_tests() {
     seed_registry(registry);
     const auto original = registry.values;
     FakeNotifier notifier;
+    notifier.effective_rgb = 0x123456;
     WindowsAccentEngine engine(registry, notifier, {10, 0, 26100, VER_NT_WORKSTATION});
 
     const auto capabilities = engine.capabilities();
@@ -192,13 +201,17 @@ bool run_windows_accent_engine_tests() {
     const auto applied = engine.apply({0x12, 0x34, 0x56});
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "apply should complete after registry readback and notification");
+        "apply should complete after registry readback, notification and DWM verification");
+    passed &= expect(
+        applied.effective_rgb == 0x123456
+            && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
+        "apply should return the DWM-reported effective RGB color");
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFF563412u,
         "DWM AccentColor should use the Windows ABGR DWORD representation");
     passed &= expect(
-        get_dword(registry, dwm, L"ColorizationColor") == 0xC4563412u,
-        "DWM ColorizationColor should use ABGR order and retain its original alpha channel");
+        get_dword(registry, dwm, L"ColorizationColor") == 0xC4123456u,
+        "DWM ColorizationColor should retain its original alpha channel");
     passed &= expect(
         get_dword(registry, desktop, L"AutoColorization") == 0,
         "manual accent should disable wallpaper auto-colorization while active");
@@ -218,6 +231,7 @@ bool run_windows_accent_engine_tests() {
         "AccentPalette should be preserved byte-for-byte by the Accent Engine");
 
     // A second theme color must continue to use the first captured baseline.
+    notifier.effective_rgb = 0xA1B2C3;
     const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
     passed &= expect(
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
@@ -267,6 +281,39 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(write_failure_registry.values, write_failure_original),
         "failed apply should roll back captured values");
+
+    FakeRegistry mismatch_registry;
+    seed_registry(mismatch_registry);
+    const auto mismatch_original = mismatch_registry.values;
+    FakeNotifier mismatch_notifier;
+    mismatch_notifier.effective_rgb = 0xABCDEF;
+    WindowsAccentEngine mismatch(
+        mismatch_registry, mismatch_notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+    const auto mismatch_result = mismatch.apply({0x12, 0x34, 0x56});
+    passed &= expect(
+        mismatch_result.result == craybridge::windows::ipc::AccentResultCode::EffectiveStateMismatch,
+        "DWM mismatch must return a distinct diagnostic");
+    passed &= expect(
+        mismatch_result.effective_rgb == 0xABCDEF,
+        "DWM mismatch diagnostic should include the observed effective color");
+    passed &= expect(
+        equal_registry(mismatch_registry.values, mismatch_original),
+        "DWM mismatch must roll back the original registry state");
+
+    FakeRegistry unavailable_registry;
+    seed_registry(unavailable_registry);
+    const auto unavailable_original = unavailable_registry.values;
+    FakeNotifier unavailable_notifier;
+    unavailable_notifier.effective_query_succeeds = false;
+    WindowsAccentEngine unavailable(
+        unavailable_registry, unavailable_notifier, {10, 0, 26100, VER_NT_WORKSTATION});
+    const auto unavailable_result = unavailable.apply({0x12, 0x34, 0x56});
+    passed &= expect(
+        unavailable_result.result == craybridge::windows::ipc::AccentResultCode::Unsupported,
+        "provider should be unavailable when DWM effective-color query is unavailable");
+    passed &= expect(
+        equal_registry(unavailable_registry.values, unavailable_original),
+        "DWM query unavailability must be detected before any registry write");
 
     FakeRegistry arm_registry;
     seed_registry(arm_registry);

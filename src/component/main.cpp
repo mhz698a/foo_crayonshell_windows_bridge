@@ -83,6 +83,8 @@ const char* accent_result_name(ipc::AccentResultCode result) noexcept {
     case ipc::AccentResultCode::ReadbackMismatch: return "readback-mismatch";
     case ipc::AccentResultCode::NotificationFailed: return "notification-failed";
     case ipc::AccentResultCode::RestoreFailed: return "restore-failed";
+    case ipc::AccentResultCode::EffectiveStateUnavailable: return "effective-state-unavailable";
+    case ipc::AccentResultCode::EffectiveStateMismatch: return "effective-state-mismatch";
     default: return "unknown";
     }
 }
@@ -160,6 +162,8 @@ http::Response handle_request(
             (capabilities.flags & ipc::kAccentCapabilityRegistryAccess) != 0;
         const bool palette_available =
             (capabilities.flags & ipc::kAccentCapabilityPaletteAvailable) != 0;
+        const bool dwm_query_available =
+            (capabilities.flags & ipc::kAccentCapabilityDwmQueryAvailable) != 0;
         const std::string provider = capabilities.provider
             == ipc::kAccentProviderWindows11RegistryV1
             ? "windows11-registry-v1" : "none";
@@ -172,6 +176,7 @@ http::Response handle_request(
                 + ",\"minor\":" + std::to_string(capabilities.windows_minor)
                 + ",\"build\":" + std::to_string(capabilities.windows_build)
                 + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
                 + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
                 + "}"
         };
@@ -209,6 +214,9 @@ http::Response handle_request(
             std::string("{\"success\":true,\"status\":\"applied\",")
                 + "\"appliedRgb\":" + std::to_string(result.applied_rgb)
                 + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+                + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
+                + ",\"effectiveStateVerified\":"
+                + ((result.flags & ipc::kAccentResultEffectiveStateVerified) ? "true" : "false")
                 + ",\"readbackVerified\":"
                 + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
                 + ",\"notificationSent\":"
