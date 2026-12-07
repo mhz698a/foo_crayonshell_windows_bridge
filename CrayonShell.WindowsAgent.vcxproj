@@ -48,6 +48,7 @@
   <ItemGroup>
     <ClCompile Include="src\agent\main.cpp" />
     <ClInclude Include="src\shared\version.h" />
+    <ClInclude Include="src\shared\agent_ipc_protocol.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

@@ -56,6 +56,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>Ws2_32.lib;Bcrypt.lib;Advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)vendor\foobar2000\shared;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
@@ -71,8 +72,15 @@
 
   <ItemGroup>
     <ClCompile Include="src\component\main.cpp" />
+    <ClCompile Include="src\component\agent_process.cpp" />
+    <ClCompile Include="src\component\http_service.cpp" />
+    <ClCompile Include="src\component\service_descriptor.cpp" />
     <ClInclude Include="src\shared\version.h" />
     <ClInclude Include="src\shared\color_value.h" />
+    <ClInclude Include="src\shared\agent_ipc_protocol.h" />
+    <ClInclude Include="src\component\agent_process.h" />
+    <ClInclude Include="src\component\http_service.h" />
+    <ClInclude Include="src\component\service_descriptor.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="vendor\foobar2000\SDK\foobar2000_SDK.vcxproj"><Project>{E8091321-D79D-4575-86EF-064EA1A4A20D}</Project></ProjectReference>

@@ -13,13 +13,13 @@ This repository is intentionally independent from `foo_crayonshell_bridge`, whic
 
 ## Architecture
 
-- **foobar2000 component:** C++ component built for Win32/x86 and x64. It will own the authenticated loopback API and lifecycle coordination.
-- **Windows agent:** separate x64 process. It will own operations that interact with Windows settings and Explorer, so they never run on foobar2000's UI thread.
+- **foobar2000 component:** C++ component built for Win32/x86 and x64. It owns the authenticated loopback API and lifecycle coordination.
+- **Windows agent:** separate x64 process. Windows settings and Explorer operations will run here, never on foobar2000's UI thread.
 - **Shared native contracts:** validated color values and versioned IPC/API contracts.
 - **Tests:** native tests built and executed for Win32 and x64.
 - **Packaging:** multi-architecture `.fb2k-component` containing both component DLLs and the x64 agent payload.
 
-The Stage 1 agent is only a buildable skeleton. It supports `--version`; it does not modify the registry, attach to Explorer or run as a background process yet.
+The Stage 2 agent connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The helper currently supports only HELLO, PING/PONG and graceful shutdown; it does not modify the registry or attach to Explorer.
 
 ## Build requirements
 
@@ -45,7 +45,8 @@ The package and SHA-256 checksum are written to `dist/`.
 ## Current implementation status
 
 - [x] Stage 1 foundation: project layout, x86/x64 component project, x64 agent project, shared RGB parsing, native test project, CI and package script.
-- [ ] Stage 2: authenticated local service and IPC.
+- [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
+- [ ] Stage 2 CI verification and installed-host lifecycle validation.
 - [ ] Stage 3: Windows Accent Engine.
 - [ ] Stage 4: Taskbar Tint Engine.
 - [ ] Stage 5: session lifecycle and crash recovery.
@@ -53,4 +54,4 @@ The package and SHA-256 checksum are written to `dist/`.
 - [ ] Stage 7: settings UI.
 - [ ] Stage 8: distribution and compatibility matrix.
 
-No operation that changes Windows appearance is implemented in this foundation.
+Stage 2 establishes transport and process communication only. No operation that changes Windows appearance is implemented yet.

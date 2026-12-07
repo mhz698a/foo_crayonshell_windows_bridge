@@ -1,0 +1,48 @@
+#include "../src/shared/agent_ipc_protocol.h"
+
+#include <iostream>
+#include <string_view>
+
+using craybridge::windows::ipc::FrameHeader;
+using craybridge::windows::ipc::MessageType;
+using craybridge::windows::ipc::is_valid_frame;
+using craybridge::windows::ipc::make_frame;
+
+namespace {
+
+bool expect(bool condition, std::string_view message) {
+    if (condition) return true;
+    std::cerr << "FAILED: " << message << '\\n';
+    return false;
+}
+
+}
+
+bool run_ipc_protocol_tests() {
+    bool passed = true;
+    auto frame = make_frame(MessageType::Ping);
+    passed &= expect(is_valid_frame(frame), "valid ping frame should pass");
+
+    frame.protocol_major = 2;
+    passed &= expect(!is_valid_frame(frame), "unknown protocol major must fail");
+
+    frame = make_frame(MessageType::Ping);
+    frame.protocol_minor = 1;
+    passed &= expect(!is_valid_frame(frame), "newer protocol minor must fail");
+
+    frame = make_frame(MessageType::Ping);
+    frame.payload_size = 1;
+    passed &= expect(!is_valid_frame(frame), "unexpected payload must fail");
+
+    frame = make_frame(MessageType::Ping);
+    frame.flags = 1;
+    passed &= expect(!is_valid_frame(frame), "unknown flags must fail");
+
+    frame = make_frame(static_cast<MessageType>(0x7777));
+    passed &= expect(!is_valid_frame(frame), "unknown message type must fail");
+
+    frame = make_frame(MessageType::Hello);
+    frame.magic ^= 0x01000000;
+    passed &= expect(!is_valid_frame(frame), "invalid magic must fail");
+    return passed;
+}

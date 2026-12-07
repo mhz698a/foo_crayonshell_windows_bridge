@@ -1,12 +1,14 @@
 #include <iostream>
 
 bool run_color_value_tests();
+bool run_ipc_protocol_tests();
 
 int main() {
-    if (!run_color_value_tests()) {
+    if (!run_color_value_tests() || !run_ipc_protocol_tests()) {
         std::cerr << "Windows bridge tests failed.\n";
         return 1;
     }
-    std::cout << "All Windows bridge foundation tests passed.\n";
+
+    std::cout << "All Windows bridge tests passed.\n";
     return 0;
 }

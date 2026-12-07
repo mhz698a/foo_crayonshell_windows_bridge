@@ -1,0 +1,443 @@
+#include "agent_process.h"
+
+#include "../shared/agent_ipc_protocol.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <Windows.h>
+#include <bcrypt.h>
+#include <sddl.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace craybridge::windows {
+namespace {
+
+constexpr DWORD kPipeConnectTimeoutMs = 4000;
+constexpr DWORD kPipeIoTimeoutMs = 1500;
+constexpr DWORD kAgentShutdownTimeoutMs = 1000;
+constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
+
+bool current_user_security_descriptor(
+    PSECURITY_DESCRIPTOR& output,
+    unsigned long& error_code) noexcept {
+    output = nullptr;
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        error_code = ::GetLastError();
+        return false;
+    }
+
+    DWORD required = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &required);
+    if (required == 0) {
+        error_code = ::GetLastError();
+        ::CloseHandle(token);
+        return false;
+    }
+
+    std::vector<std::byte> storage;
+    try {
+        storage.resize(required);
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        ::CloseHandle(token);
+        return false;
+    }
+
+    if (!::GetTokenInformation(
+            token, TokenUser, storage.data(), required, &required)) {
+        error_code = ::GetLastError();
+        ::CloseHandle(token);
+        return false;
+    }
+    ::CloseHandle(token);
+
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(storage.data());
+    LPWSTR sid = nullptr;
+    if (!::ConvertSidToStringSidW(user->User.Sid, &sid)) {
+        error_code = ::GetLastError();
+        return false;
+    }
+
+    std::wstring sddl;
+    try {
+        sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;";
+        sddl += sid;
+        sddl += L")";
+    } catch (...) {
+        ::LocalFree(sid);
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
+    ::LocalFree(sid);
+
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &output, nullptr)) {
+        error_code = ::GetLastError();
+        return false;
+    }
+
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool make_pipe_name(std::wstring& output, unsigned long& error_code) noexcept {
+    std::array<unsigned char, 16> random{};
+    const NTSTATUS status = ::BCryptGenRandom(
+        nullptr, random.data(), static_cast<ULONG>(random.size()),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (status != 0) {
+        error_code = static_cast<unsigned long>(status);
+        return false;
+    }
+
+    constexpr wchar_t digits[] = L"0123456789abcdef";
+    try {
+        output = kPipePrefix;
+        output.reserve(output.size() + random.size() * 2);
+        for (const unsigned char byte : random) {
+            output.push_back(digits[(byte >> 4) & 0x0f]);
+            output.push_back(digits[byte & 0x0f]);
+        }
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
+
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool write_all(HANDLE pipe, const void* source, DWORD size,
+               unsigned long& error_code) noexcept {
+    const auto* bytes = static_cast<const unsigned char*>(source);
+    DWORD offset = 0;
+    while (offset < size) {
+        OVERLAPPED operation{};
+        operation.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!operation.hEvent) {
+            error_code = ::GetLastError();
+            return false;
+        }
+
+        DWORD written = 0;
+        const BOOL started = ::WriteFile(
+            pipe, bytes + offset, size - offset, &written, &operation);
+        if (!started && ::GetLastError() == ERROR_IO_PENDING) {
+            const DWORD wait = ::WaitForSingleObject(
+                operation.hEvent, kPipeIoTimeoutMs);
+            if (wait == WAIT_OBJECT_0) {
+                if (!::GetOverlappedResult(pipe, &operation, &written, FALSE)) {
+                    error_code = ::GetLastError();
+                    ::CloseHandle(operation.hEvent);
+                    return false;
+                }
+            } else {
+                error_code = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+                ::CancelIoEx(pipe, &operation);
+                ::CloseHandle(operation.hEvent);
+                return false;
+            }
+        } else if (!started) {
+            error_code = ::GetLastError();
+            ::CloseHandle(operation.hEvent);
+            return false;
+        }
+        ::CloseHandle(operation.hEvent);
+        if (written == 0) {
+            error_code = ERROR_WRITE_FAULT;
+            return false;
+        }
+        offset += written;
+    }
+
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool read_all(HANDLE pipe, void* destination, DWORD size,
+              unsigned long& error_code) noexcept {
+    auto* bytes = static_cast<unsigned char*>(destination);
+    DWORD offset = 0;
+    while (offset < size) {
+        OVERLAPPED operation{};
+        operation.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!operation.hEvent) {
+            error_code = ::GetLastError();
+            return false;
+        }
+
+        DWORD received = 0;
+        const BOOL started = ::ReadFile(
+            pipe, bytes + offset, size - offset, &received, &operation);
+        if (!started && ::GetLastError() == ERROR_IO_PENDING) {
+            const DWORD wait = ::WaitForSingleObject(
+                operation.hEvent, kPipeIoTimeoutMs);
+            if (wait == WAIT_OBJECT_0) {
+                if (!::GetOverlappedResult(pipe, &operation, &received, FALSE)) {
+                    error_code = ::GetLastError();
+                    ::CloseHandle(operation.hEvent);
+                    return false;
+                }
+            } else {
+                error_code = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+                ::CancelIoEx(pipe, &operation);
+                ::CloseHandle(operation.hEvent);
+                return false;
+            }
+        } else if (!started) {
+            error_code = ::GetLastError();
+            ::CloseHandle(operation.hEvent);
+            return false;
+        }
+        ::CloseHandle(operation.hEvent);
+        if (received == 0) {
+            error_code = ERROR_BROKEN_PIPE;
+            return false;
+        }
+        offset += received;
+    }
+
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool send_frame(HANDLE pipe, ipc::MessageType type,
+                unsigned long& error_code) noexcept {
+    const auto frame = ipc::make_frame(type);
+    return write_all(pipe, &frame, sizeof(frame), error_code);
+}
+
+bool receive_frame(HANDLE pipe, ipc::FrameHeader& frame,
+                   unsigned long& error_code) noexcept {
+    if (!read_all(pipe, &frame, sizeof(frame), error_code)) return false;
+    if (!ipc::is_valid_frame(frame)) {
+        error_code = ERROR_INVALID_DATA;
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+AgentProcess::~AgentProcess() {
+    stop();
+}
+
+bool AgentProcess::start(
+    const std::filesystem::path& executable,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pipe_ != INVALID_HANDLE_VALUE || process_ != nullptr) {
+        error_code = ERROR_ALREADY_INITIALIZED;
+        return false;
+    }
+
+    try {
+        const DWORD attributes = ::GetFileAttributesW(executable.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES
+            || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+            || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            error_code = ERROR_FILE_NOT_FOUND;
+            return false;
+        }
+
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (!current_user_security_descriptor(descriptor, error_code)) return false;
+
+        SECURITY_ATTRIBUTES security{};
+        security.nLength = sizeof(security);
+        security.lpSecurityDescriptor = descriptor;
+        security.bInheritHandle = FALSE;
+
+        std::wstring pipe_name;
+        if (!make_pipe_name(pipe_name, error_code)) {
+            ::LocalFree(descriptor);
+            return false;
+        }
+
+        pipe_ = ::CreateNamedPipeW(
+            pipe_name.c_str(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 4096, 4096, 0, &security);
+        ::LocalFree(descriptor);
+        if (pipe_ == INVALID_HANDLE_VALUE) {
+            error_code = ::GetLastError();
+            return false;
+        }
+
+        std::wstring command;
+        command.reserve(executable.native().size() + pipe_name.size() + 32);
+        command = L"\"";
+        command += executable.native();
+        command += L"\" --pipe \"";
+        command += pipe_name;
+        command += L"\"";
+
+        std::vector<wchar_t> mutable_command;
+        mutable_command.assign(command.begin(), command.end());
+        mutable_command.push_back(L'\0');
+
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process_info{};
+        const auto working_directory = executable.parent_path().wstring();
+        if (!::CreateProcessW(
+                executable.c_str(), mutable_command.data(), nullptr, nullptr,
+                FALSE, CREATE_NO_WINDOW, nullptr,
+                working_directory.empty() ? nullptr : working_directory.c_str(),
+                &startup, &process_info)) {
+            error_code = ::GetLastError();
+            stop_locked();
+            return false;
+        }
+        process_ = process_info.hProcess;
+        process_id_ = process_info.dwProcessId;
+        ::CloseHandle(process_info.hThread);
+
+        OVERLAPPED connect{};
+        connect.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!connect.hEvent) {
+            error_code = ::GetLastError();
+            stop_locked();
+            return false;
+        }
+
+        BOOL connected = ::ConnectNamedPipe(pipe_, &connect);
+        if (!connected) {
+            const DWORD connect_error = ::GetLastError();
+            if (connect_error == ERROR_PIPE_CONNECTED) {
+                connected = TRUE;
+            } else if (connect_error == ERROR_IO_PENDING) {
+                const DWORD wait = ::WaitForSingleObject(
+                    connect.hEvent, kPipeConnectTimeoutMs);
+                if (wait == WAIT_OBJECT_0) {
+                    DWORD ignored = 0;
+                    connected = ::GetOverlappedResult(
+                        pipe_, &connect, &ignored, FALSE);
+                } else {
+                    error_code = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+                }
+            } else {
+                error_code = connect_error;
+            }
+        }
+        ::CloseHandle(connect.hEvent);
+
+        if (!connected) {
+            if (error_code == ERROR_SUCCESS) error_code = ERROR_PIPE_NOT_CONNECTED;
+            stop_locked();
+            return false;
+        }
+
+        ULONG client_process_id = 0;
+        if (!::GetNamedPipeClientProcessId(pipe_, &client_process_id)
+            || client_process_id != process_id_) {
+            error_code = ::GetLastError();
+            if (error_code == ERROR_SUCCESS) error_code = ERROR_ACCESS_DENIED;
+            stop_locked();
+            return false;
+        }
+
+        ipc::FrameHeader hello{};
+        if (!receive_frame(pipe_, hello, error_code)
+            || hello.type != ipc::MessageType::Hello) {
+            if (error_code == ERROR_SUCCESS) error_code = ERROR_INVALID_DATA;
+            stop_locked();
+            return false;
+        }
+
+        error_code = ERROR_SUCCESS;
+        return true;
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        stop_locked();
+        return false;
+    }
+}
+
+bool AgentProcess::exchange_locked(
+    unsigned short request_type,
+    unsigned short expected_response_type,
+    unsigned long& error_code) noexcept {
+    if (pipe_ == INVALID_HANDLE_VALUE || process_ == nullptr) {
+        error_code = ERROR_NOT_CONNECTED;
+        return false;
+    }
+
+    if (!send_frame(pipe_, static_cast<ipc::MessageType>(request_type), error_code)) {
+        return false;
+    }
+
+    ipc::FrameHeader response{};
+    if (!receive_frame(pipe_, response, error_code)) return false;
+    if (static_cast<unsigned short>(response.type) != expected_response_type) {
+        error_code = ERROR_INVALID_DATA;
+        return false;
+    }
+
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool AgentProcess::ping(unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        static_cast<unsigned short>(ipc::MessageType::Ping),
+        static_cast<unsigned short>(ipc::MessageType::Pong),
+        error_code);
+}
+
+void AgentProcess::stop_locked() noexcept {
+    if (pipe_ != INVALID_HANDLE_VALUE) {
+        unsigned long ignored = ERROR_SUCCESS;
+        (void)exchange_locked(
+            static_cast<unsigned short>(ipc::MessageType::Shutdown),
+            static_cast<unsigned short>(ipc::MessageType::Acknowledgement),
+            ignored);
+        ::CancelIoEx(pipe_, nullptr);
+        ::DisconnectNamedPipe(pipe_);
+        ::CloseHandle(pipe_);
+        pipe_ = INVALID_HANDLE_VALUE;
+    }
+
+    if (process_ != nullptr) {
+        DWORD wait = ::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);
+        if (wait == WAIT_TIMEOUT) {
+            ::TerminateProcess(process_, ERROR_PROCESS_ABORTED);
+            (void)::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);
+        }
+        ::CloseHandle(process_);
+        process_ = nullptr;
+    }
+    process_id_ = 0;
+}
+
+void AgentProcess::stop() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_locked();
+}
+
+bool AgentProcess::connected() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pipe_ != INVALID_HANDLE_VALUE && process_ != nullptr
+        && ::WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
+}
+
+DWORD AgentProcess::process_id() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return process_id_;
+}
+
+} // namespace craybridge::windows
