@@ -25,6 +25,8 @@ public:
         unsigned long& error_code) noexcept;
 
     [[nodiscard]] bool ping(unsigned long& error_code) noexcept;
+    [[nodiscard]] bool set_foreground_active(
+        bool active, unsigned long& error_code) noexcept;
     [[nodiscard]] bool query_accent_capabilities(
         ipc::AccentCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;
@@ -70,6 +72,13 @@ private:
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     HANDLE process_ = nullptr;
     DWORD process_id_ = 0;
+
+    bool foreground_active_ = false;
+    bool has_desired_accent_ = false;
+    RgbColor desired_accent_{};
+    bool has_desired_taskbar_ = false;
+    std::uint32_t desired_taskbar_rgb_ = 0;
+    std::uint32_t desired_taskbar_alpha_ = 255;
 };
 
 } // namespace craybridge::windows

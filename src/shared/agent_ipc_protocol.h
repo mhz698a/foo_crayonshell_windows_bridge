@@ -81,6 +81,7 @@ inline constexpr std::uint32_t kAccentResultNotificationSent = 1u << 2;
 inline constexpr std::uint32_t kAccentResultPaletteUpdated = 1u << 3;
 inline constexpr std::uint32_t kAccentResultEffectiveStateVerified = 1u << 4;
 inline constexpr std::uint32_t kAccentResultOwnershipConflict = 1u << 5;
+inline constexpr std::uint32_t kAccentResultDeferredByFocus = 1u << 6;
 
 #pragma pack(push, 1)
 struct FrameHeader {

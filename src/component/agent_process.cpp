@@ -372,6 +372,36 @@ bool AgentProcess::start(
             return false;
         }
 
+        // Rehydrate the current desired state after a helper restart.
+        // Accent is foreground-scoped; Taskbar Tint remains process-scoped.
+        if (has_desired_accent_ && foreground_active_) {
+            ipc::AccentApplyPayload accent_request{};
+            accent_request.rgb =
+                (static_cast<std::uint32_t>(desired_accent_.red) << 16)
+                | (static_cast<std::uint32_t>(desired_accent_.green) << 8)
+                | static_cast<std::uint32_t>(desired_accent_.blue);
+            ipc::AccentResultPayload accent_response{};
+            if (!exchange_locked(
+                    ipc::MessageType::ApplyAccent, &accent_request, sizeof(accent_request),
+                    ipc::MessageType::AccentResult, &accent_response,
+                    sizeof(accent_response), error_code)) {
+                stop_locked();
+                return false;
+            }
+        }
+        if (has_desired_taskbar_) {
+            ipc::TaskbarApplyPayload taskbar_request{
+                desired_taskbar_rgb_, desired_taskbar_alpha_};
+            ipc::TaskbarStatusPayload taskbar_response{};
+            if (!exchange_locked(
+                    ipc::MessageType::SetTaskbarTint, &taskbar_request,
+                    sizeof(taskbar_request), ipc::MessageType::TaskbarStatus,
+                    &taskbar_response, sizeof(taskbar_response), error_code)) {
+                stop_locked();
+                return false;
+            }
+        }
+
         error_code = ERROR_SUCCESS;
         return true;
     } catch (...) {
@@ -427,6 +457,37 @@ bool AgentProcess::ping(unsigned long& error_code) noexcept {
         ipc::MessageType::Pong, nullptr, 0, error_code);
 }
 
+bool AgentProcess::set_foreground_active(
+    bool active, unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (foreground_active_ == active) {
+        error_code = ERROR_SUCCESS;
+        return true;
+    }
+    foreground_active_ = active;
+    if (!has_desired_accent_) {
+        error_code = ERROR_SUCCESS;
+        return true;
+    }
+
+    if (!active) {
+        ipc::AccentResultPayload response{};
+        return exchange_locked(
+            ipc::MessageType::RestoreAccent, nullptr, 0,
+            ipc::MessageType::AccentResult, &response, sizeof(response), error_code);
+    }
+
+    ipc::AccentApplyPayload request{};
+    request.rgb =
+        (static_cast<std::uint32_t>(desired_accent_.red) << 16)
+        | (static_cast<std::uint32_t>(desired_accent_.green) << 8)
+        | static_cast<std::uint32_t>(desired_accent_.blue);
+    ipc::AccentResultPayload response{};
+    return exchange_locked(
+        ipc::MessageType::ApplyAccent, &request, sizeof(request),
+        ipc::MessageType::AccentResult, &response, sizeof(response), error_code);
+}
+
 bool AgentProcess::query_accent_capabilities(
     ipc::AccentCapabilitiesPayload& output,
     unsigned long& error_code) noexcept {
@@ -446,6 +507,16 @@ bool AgentProcess::apply_accent(
         | (static_cast<std::uint32_t>(color.green) << 8)
         | static_cast<std::uint32_t>(color.blue);
     std::lock_guard<std::mutex> lock(mutex_);
+    desired_accent_ = color;
+    has_desired_accent_ = true;
+    if (!foreground_active_) {
+        output = {};
+        output.result = ipc::AccentResultCode::Success;
+        output.applied_rgb = request.rgb;
+        output.flags |= ipc::kAccentResultDeferredByFocus;
+        error_code = ERROR_SUCCESS;
+        return true;
+    }
     return exchange_locked(
         ipc::MessageType::ApplyAccent, &request, sizeof(request),
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
@@ -455,6 +526,7 @@ bool AgentProcess::restore_accent(
     ipc::AccentResultPayload& output,
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    has_desired_accent_ = false;
     return exchange_locked(
         ipc::MessageType::RestoreAccent, nullptr, 0,
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
@@ -479,6 +551,9 @@ bool AgentProcess::apply_taskbar_tint(
     }
     ipc::TaskbarApplyPayload request{rgb, alpha};
     std::lock_guard<std::mutex> lock(mutex_);
+    desired_taskbar_rgb_ = rgb;
+    desired_taskbar_alpha_ = alpha;
+    has_desired_taskbar_ = true;
     return exchange_locked(
         ipc::MessageType::SetTaskbarTint, &request, sizeof(request),
         ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
@@ -488,6 +563,7 @@ bool AgentProcess::restore_taskbar_tint(
     ipc::TaskbarStatusPayload& output,
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    has_desired_taskbar_ = false;
     return exchange_locked(
         ipc::MessageType::RestoreTaskbarTint, nullptr, 0,
         ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);

@@ -194,6 +194,106 @@ bool parse_taskbar_body(
     return true;
 }
 
+
+class ForegroundMonitor;
+
+std::atomic<ForegroundMonitor*> g_foreground_monitor{nullptr};
+
+class ForegroundMonitor final {
+public:
+    ForegroundMonitor() = default;
+    ~ForegroundMonitor() { stop(); }
+
+    ForegroundMonitor(const ForegroundMonitor&) = delete;
+    ForegroundMonitor& operator=(const ForegroundMonitor&) = delete;
+
+    [[nodiscard]] bool start() noexcept {
+        stop_requested_.store(false);
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (...) {
+            return false;
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        return condition_.wait_for(
+            lock, std::chrono::seconds(2), [this] { return initialized_; })
+            && hook_available_.load();
+    }
+
+    void stop() noexcept {
+        stop_requested_.store(true);
+        const DWORD id = thread_id_.load();
+        if (id != 0) (void)::PostThreadMessageW(id, WM_QUIT, 0, 0);
+        if (thread_.joinable()) thread_.join();
+    }
+
+    [[nodiscard]] bool is_foreground() const noexcept {
+        return foreground_.load();
+    }
+
+    [[nodiscard]] bool hook_available() const noexcept {
+        return hook_available_.load();
+    }
+
+    void refresh_now() noexcept {
+        const HWND foreground_window = ::GetForegroundWindow();
+        DWORD process_id = 0;
+        if (foreground_window) {
+            (void)::GetWindowThreadProcessId(foreground_window, &process_id);
+        }
+        foreground_.store(process_id == ::GetCurrentProcessId());
+    }
+
+private:
+    static void CALLBACK on_foreground_event(
+        HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) noexcept {
+        if (auto* monitor = g_foreground_monitor.load()) {
+            monitor->refresh_now();
+        }
+    }
+
+    void run() noexcept {
+        MSG message{};
+        (void)::PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+        thread_id_.store(::GetCurrentThreadId());
+        g_foreground_monitor.store(this);
+        hook_ = ::SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+            &ForegroundMonitor::on_foreground_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+        hook_available_.store(hook_ != nullptr);
+        refresh_now();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            initialized_ = true;
+        }
+        condition_.notify_all();
+
+        while (!stop_requested_.load()
+            && ::GetMessageW(&message, nullptr, 0, 0) > 0) {
+            ::TranslateMessage(&message);
+            ::DispatchMessageW(&message);
+        }
+
+        if (hook_) {
+            ::UnhookWinEvent(hook_);
+            hook_ = nullptr;
+        }
+        ForegroundMonitor* expected = this;
+        (void)g_foreground_monitor.compare_exchange_strong(expected, nullptr);
+        thread_id_.store(0);
+    }
+
+    mutable std::mutex mutex_;
+    std::condition_variable condition_;
+    std::thread thread_;
+    std::atomic<bool> foreground_{false};
+    std::atomic<bool> hook_available_{false};
+    std::atomic<DWORD> thread_id_{0};
+    std::atomic<bool> stop_requested_{false};
+    bool initialized_ = false;
+    HWINEVENTHOOK hook_ = nullptr;
+};
+
 http::Response handle_request(
     const http::Request& request,
     AgentProcess& agent) {
@@ -295,10 +395,14 @@ http::Response handle_request(
             };
         }
 
+        const bool deferred_by_focus =
+            (result.flags & ipc::kAccentResultDeferredByFocus) != 0;
         return {
             200,
-            std::string("{\"success\":true,\"status\":\"applied\",")
-                + "\"appliedRgb\":" + std::to_string(result.applied_rgb)
+            std::string("{\"success\":true,\"status\":\"")
+                + (deferred_by_focus ? "deferred-by-focus" : "applied")
+                + "\",\"applied\":" + (deferred_by_focus ? "false" : "true")
+                + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
                 + ",\"windowsBuild\":" + std::to_string(result.windows_build)
                 + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
                 + ",\"effectiveStateVerified\":"
@@ -472,7 +576,18 @@ public:
 
 private:
     void runtime_loop(const std::filesystem::path& profile_root) noexcept {
+        ForegroundMonitor foreground_monitor;
+        if (!foreground_monitor.start()) {
+            OutputDebugStringA(
+                "foo_crayonshell_windows_bridge: foreground event hook is unavailable; "
+                "native foreground polling will be used.\n");
+            foreground_monitor.refresh_now();
+        }
+
         AgentProcess agent;
+        bool last_foreground_state = foreground_monitor.is_foreground();
+        unsigned long focus_error = ERROR_SUCCESS;
+        (void)agent.set_foreground_active(last_foreground_state, focus_error);
         http::HttpService service;
         ServiceDescriptor descriptor(profile_root);
 
@@ -491,8 +606,19 @@ private:
                 "the supervisor will retry while the local service remains available.\n");
         }
 
+        // Reconcile a focus transition that may have occurred while the helper
+        // recovered the journal and completed its startup handshake.
+        const bool post_start_foreground = foreground_monitor.is_foreground();
+        if (post_start_foreground != last_foreground_state) {
+            last_foreground_state = post_start_foreground;
+            unsigned long post_start_focus_error = ERROR_SUCCESS;
+            (void)agent.set_foreground_active(
+                post_start_foreground, post_start_focus_error);
+        }
+
         if (shutting_down_.load()) {
             agent.stop();
+            foreground_monitor.stop();
             return;
         }
 
@@ -505,6 +631,7 @@ private:
             OutputDebugStringA(
                 "foo_crayonshell_windows_bridge: local HTTP service startup failed.\n");
             agent.stop();
+            foreground_monitor.stop();
             return;
         }
 
@@ -514,33 +641,56 @@ private:
                 "foo_crayonshell_windows_bridge: service descriptor publication failed.\n");
             service.stop();
             agent.stop();
+            foreground_monitor.stop();
             return;
         }
 
         auto next_descriptor_refresh =
             std::chrono::steady_clock::now() + std::chrono::hours(6);
+        auto next_agent_health_check =
+            std::chrono::steady_clock::now() + std::chrono::seconds(2);
         std::unique_lock<std::mutex> lock(mutex_);
         while (!condition_.wait_for(
-            lock, std::chrono::seconds(2), [this] { return shutting_down_.load(); })) {
+            lock, std::chrono::milliseconds(100),
+            [this] { return shutting_down_.load(); })) {
             lock.unlock();
 
-            bool agent_healthy = agent.connected();
-            if (agent_healthy) {
-                unsigned long ping_error = ERROR_SUCCESS;
-                agent_healthy = agent.ping(ping_error);
+            if (!foreground_monitor.hook_available()) {
+                foreground_monitor.refresh_now();
             }
-            if (!agent_healthy && !shutting_down_.load()) {
-                agent.stop();
-                unsigned long restart_error = ERROR_SUCCESS;
-                if (!agent.start(helper_path, recovery_journal, restart_error)) {
+            const bool is_foreground = foreground_monitor.is_foreground();
+            if (is_foreground != last_foreground_state) {
+                last_foreground_state = is_foreground;
+                unsigned long focus_update_error = ERROR_SUCCESS;
+                if (!agent.set_foreground_active(is_foreground, focus_update_error)) {
                     OutputDebugStringA(
-                        "foo_crayonshell_windows_bridge: Windows helper restart failed; "
-                        "the supervisor will retry.\n");
+                        "foo_crayonshell_windows_bridge: native foreground transition "
+                        "could not be delivered to the Windows helper.\n");
                 }
             }
 
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_agent_health_check) {
+                bool agent_healthy = agent.connected();
+                if (agent_healthy) {
+                    unsigned long ping_error = ERROR_SUCCESS;
+                    agent_healthy = agent.ping(ping_error);
+                }
+                if (!agent_healthy && !shutting_down_.load()) {
+                    agent.stop();
+                    unsigned long restart_error = ERROR_SUCCESS;
+                    if (!agent.start(helper_path, recovery_journal, restart_error)) {
+                        OutputDebugStringA(
+                            "foo_crayonshell_windows_bridge: Windows helper restart failed; "
+                            "the supervisor will retry.\n");
+                    }
+                }
+                next_agent_health_check =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            }
+
             if (!shutting_down_.load()
-                && std::chrono::steady_clock::now() >= next_descriptor_refresh) {
+                && now >= next_descriptor_refresh) {
                 unsigned long refresh_error = ERROR_SUCCESS;
                 if (!descriptor.publish(
                         started.port, started.bearer_token, refresh_error)) {
@@ -557,6 +707,7 @@ private:
         descriptor.remove_if_owned();
         service.stop();
         agent.stop();
+        foreground_monitor.stop();
     }
 
     std::atomic<bool> shutting_down_{false};

@@ -98,6 +98,18 @@ int run_agent(
             "recovered; Accent Color requests will fail closed.\n");
     }
 
+    TaskbarTintEngine taskbar_tint;
+    unsigned long taskbar_start_error = ERROR_SUCCESS;
+    const auto helper_directory = executable_directory();
+    if (helper_directory.empty()
+        || !taskbar_tint.start(
+            helper_directory / L"CrayonShell.ExplorerTAP.dll",
+            taskbar_start_error)) {
+        OutputDebugStringA(
+            "CrayonShell.WindowsAgent: Taskbar Tint TAP payload is unavailable; "
+            "the taskbar API will report unsupported.\n");
+    }
+
     std::wstring name(pipe_name);
     if (!::WaitNamedPipeW(name.c_str(), 5000)) {
         std::wcerr << L"Bridge pipe was not available.\n";
@@ -117,18 +129,6 @@ int run_agent(
         || !send_message(pipe, MessageType::Hello)) {
         ::CloseHandle(pipe);
         return kPipeFailureExitCode;
-    }
-
-    TaskbarTintEngine taskbar_tint;
-    unsigned long taskbar_start_error = ERROR_SUCCESS;
-    const auto helper_directory = executable_directory();
-    if (helper_directory.empty()
-        || !taskbar_tint.start(
-            helper_directory / L"CrayonShell.ExplorerTAP.dll",
-            taskbar_start_error)) {
-        OutputDebugStringA(
-            "CrayonShell.WindowsAgent: Taskbar Tint TAP payload is unavailable; "
-            "the taskbar API will report unsupported.\n");
     }
 
     int exit_code = 0;
