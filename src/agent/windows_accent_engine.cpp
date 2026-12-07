@@ -699,6 +699,9 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         result.win32_error = ERROR_SUCCESS;
         return result;
     } catch (...) {
+        // A journal may already be committed when allocation or a registry
+        // wrapper throws. Require recovery before accepting another apply.
+        recovery_ready_ = false;
         result.result = ipc::AccentResultCode::RegistryWriteFailed;
         result.win32_error = ERROR_NOT_ENOUGH_MEMORY;
         return result;

@@ -49,17 +49,18 @@ The package and SHA-256 checksum are written to `dist/`.
 - [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
 - [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.
 - [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
-- [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, exact in-memory snapshot/restore, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests.
+- [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests. Its initial in-memory snapshot was replaced by Stage 5 durable recovery.
 - [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
 - [x] Stage 4 implementation: pinned TranslucentTB 2026.4 XAML TAP-derived taskbar background observer, per-session Explorer injection and isolated pipe, solid color + alpha, original Brush capture/restore, Explorer restart supervision, external TranslucentTB conflict detection, capabilities/status HTTP and IPC, and no changes to Start/border/classic taskbar.
 - [x] Stage 4 CI verification: Win32/x64 component, Explorer TAP x64, helper x64, Win32/x64 test builds and runs, package and SHA-256 upload passed in GitHub Actions.
 - [ ] Stage 4 visual validation on a real Windows 11 desktop and installed-host validation.
-- [ ] Stage 5: session lifecycle and crash recovery.
+- [x] Stage 5 core recovery: protected durable Accent journal, ownership-aware restore, startup recovery before IPC HELLO, helper heartbeat/restart supervision, and orderly shutdown.
+- [ ] Stage 5 remaining session work: native foreground/focus ownership state machine and automatic replay of Taskbar Tint after helper restart.
 - [ ] Stage 6: CrayonShell Theme Engine integration.
 - [ ] Stage 7: settings UI.
 - [ ] Stage 8: distribution and compatibility matrix.
 
-Stage 3 adds Windows Accent Color only. The first provider is restricted to native Windows 11 x64 Workstation builds 22000+, requires a working DWM color query, and leaves AccentPalette bytes and taskbar/start prevalence preferences unchanged. Taskbar tint, Explorer integration, durable crash-recovery journal and user-change ownership detection remain outside this stage. This CI package is not ready for daily installation until Stage 5 recovery and the installed foobar2000/WebView2 lifecycle validation are complete.
+Stage 3 introduced the Windows Accent Color provider, restricted to native Windows 11 x64 Workstation builds 22000+ and a working DWM color query. It leaves AccentPalette bytes and taskbar/start prevalence preferences unchanged. Stage 5 now supplies durable recovery for the six Accent registry values the provider writes. Taskbar Tint uses Explorer-process-scoped XAML Brush capture and restores through TAP pipe disconnection; the Brush itself is not serialized. Native foreground/focus ownership and automatic Taskbar Tint replay after a helper restart remain Stage 5 follow-up work. This package is not ready for daily installation until those session details, installed foobar2000/WebView2 lifecycle validation and real-desktop visual validation are complete.
 
 
 ## Stage 4 — Taskbar Tint
@@ -69,3 +70,23 @@ The Taskbar Tint provider is limited to the modern Windows 11 XAML taskbar and o
 The TAP is adapted from TranslucentTB 2026.4 (GPL-3.0), pinned to `05bbdf57c8a185bfbb44e5f11457e45365994e82`. See `third_party/TranslucentTB-2026.4/NOTICE.md` and `LICENSE.md`. The final package contains the same helper/TAP payload beside both the root x86 component and the x64 component directory.
 
 Stage 4 implementation and CI verification are complete. The successful PR workflow is https://github.com/mhz698a/foo_crayonshell_windows_bridge/actions/runs/47748953472 and the successful push workflow is https://github.com/mhz698a/foo_crayonshell_windows_bridge/actions/runs/47748947303. CI does not inject into Explorer or change the runner's taskbar, so visual validation on a real Windows 11 desktop remains pending. Do not install for daily use until Stage 5 durable recovery and installed foobar2000/WebView2 lifecycle validation are complete.
+
+
+## Stage 5 — Session lifecycle and crash recovery
+
+The Accent Engine now uses a versioned binary recovery journal at the foobar2000 profile subfolder foo_crayonshell_windows_bridge/recovery.bin.
+
+- The journal contains exact original registry values (including missing values, type and bytes) and the values currently owned by CrayonShell for the six registry entries Accent Color writes.
+- The payload is bounded and checksummed. The writer uses a random temporary file, FlushFileBuffers and an atomic write-through replacement.
+- The journal directory and file are restricted to the current user and LocalSystem with a protected DACL. Reparse points and registry targets outside the fixed allowlist are rejected.
+- The helper recovers an unfinished Accent session before sending IPC HELLO. If the journal is unreadable or recovery fails, Accent reports recoveryReady=false and refuses new applies until recovery succeeds.
+- Restore compares current values with the last values written by CrayonShell. It restores only values still owned by the bridge, preserves later Windows/user changes, verifies readback, and clears the journal only after successful completion.
+- Partial restores are repeatable: the journal remains until every owned value is reconciled and the shell notification succeeds.
+- The component supervises the helper with a two-second process/IPC health check and restarts an exited or unresponsive helper. Each replacement helper runs startup recovery before becoming connected.
+- Orderly shutdown sends one helper-owned shutdown command; the helper restores Taskbar Tint and Accent Color before acknowledging.
+
+Taskbar Tint has a different recovery boundary. The original XAML Brush is an Explorer-process object and is not serializable. The TAP restores it when its private pipe disconnects; when Explorer itself restarts, its old XAML tree and brushes are destroyed. A helper restart therefore returns the taskbar to the original appearance until CrayonShell reapplies its desired tint. Native foreground/focus ownership and automatic Taskbar Tint replay after helper restart remain pending session work.
+
+The Stage 5 CI verifies native x86/x64 component builds, x64 helper/TAP builds, recovery and registry-engine tests on x86/x64, the live component/helper IPC test, and package/checksum generation. CI uses fake registry/notifier objects for Accent engine tests and does not inject into Explorer or modify the runner's Windows appearance.
+
+**Not yet daily-install-ready:** native foreground/focus ownership, Taskbar Tint desired-state replay after helper restart, installed foobar2000/WebView2 lifecycle validation, and visual validation on an interactive Windows 11 desktop remain outstanding.

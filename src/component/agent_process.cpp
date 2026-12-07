@@ -20,7 +20,8 @@
 namespace craybridge::windows {
 namespace {
 
-constexpr DWORD kPipeConnectTimeoutMs = 4000;
+// The helper must recover the durable journal before it sends HELLO.
+constexpr DWORD kPipeConnectTimeoutMs = 15000;
 constexpr DWORD kPipeIoTimeoutMs = 4000;
 constexpr DWORD kAgentShutdownTimeoutMs = 5000;
 constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
