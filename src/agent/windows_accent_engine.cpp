@@ -67,11 +67,11 @@ std::uint32_t to_abgr(RgbColor color) noexcept {
         | static_cast<std::uint32_t>(color.red);
 }
 
-std::uint32_t to_argb(RgbColor color, std::uint8_t alpha) noexcept {
+std::uint32_t to_abgr(RgbColor color, std::uint8_t alpha) noexcept {
     return (static_cast<std::uint32_t>(alpha) << 24)
-        | (static_cast<std::uint32_t>(color.red) << 16)
+        | (static_cast<std::uint32_t>(color.blue) << 16)
         | (static_cast<std::uint32_t>(color.green) << 8)
-        | static_cast<std::uint32_t>(color.blue);
+        | static_cast<std::uint32_t>(color.red);
 }
 
 bool same_value(const RegistryValue& left, const RegistryValue& right) noexcept {
@@ -460,9 +460,9 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         targets.push_back({kDwmKey, L"AccentColor",
             make_dword_value(to_abgr(color))});
         targets.push_back({kDwmKey, L"ColorizationColor",
-            make_dword_value(to_argb(color, colorization_alpha))});
+            make_dword_value(to_abgr(color, colorization_alpha))});
         targets.push_back({kDwmKey, L"ColorizationAfterglow",
-            make_dword_value(to_argb(color, afterglow_alpha))});
+            make_dword_value(to_abgr(color, afterglow_alpha))});
         targets.push_back({kExplorerAccentKey, L"AccentColorMenu",
             make_dword_value(to_abgr(color))});
         targets.push_back({kExplorerAccentKey, L"StartColorMenu",

@@ -29,7 +29,7 @@ Before the first write, the helper captures the exact previous value for each it
 | Same Explorer Accent key | `AccentPalette` | Captured for exact restoration; not modified in this stage |
 | `HKCU\Control Panel\Desktop` | `AutoColorization` | Temporarily selects manual accent rather than wallpaper-derived color |
 
-The provider preserves the original alpha byte in the two DWM colorization values and uses Windows' ABGR DWORD encoding for the DWM accent and Explorer menu colors. The existing `AccentPalette` is captured byte-for-byte for restoration and reported for diagnostics, but it is not modified. Its slots map to multiple UI surfaces, including taskbar-related surfaces; changing one based on an assumed index would couple Accent Color to Taskbar Tint and could alter an unintended Windows surface.
+The provider preserves the original alpha byte in the two DWM colorization values and uses Windows' ABGR DWORD encoding for the DWM accent, DWM colorization and Explorer menu values. The existing `AccentPalette` is captured byte-for-byte for restoration and reported for diagnostics, but it is not modified. Its slots map to multiple UI surfaces, including taskbar-related surfaces; changing one based on an assumed index would couple Accent Color to Taskbar Tint and could alter an unintended Windows surface.
 
 The provider deliberately does not change `ColorPrevalence`, `EnableWindowColorization`, theme light/dark mode, transparency, or any Start/taskbar visibility preference. Taskbar tint is a separate subsystem.
 

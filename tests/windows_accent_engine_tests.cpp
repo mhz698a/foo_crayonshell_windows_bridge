@@ -197,8 +197,8 @@ bool run_windows_accent_engine_tests() {
         get_dword(registry, dwm, L"AccentColor") == 0xFF563412u,
         "DWM AccentColor should use the Windows ABGR DWORD representation");
     passed &= expect(
-        get_dword(registry, dwm, L"ColorizationColor") == 0xC4123456u,
-        "DWM ColorizationColor should retain its original alpha channel");
+        get_dword(registry, dwm, L"ColorizationColor") == 0xC4563412u,
+        "DWM ColorizationColor should use ABGR order and retain its original alpha channel");
     passed &= expect(
         get_dword(registry, desktop, L"AutoColorization") == 0,
         "manual accent should disable wallpaper auto-colorization while active");
