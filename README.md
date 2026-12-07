@@ -46,7 +46,7 @@ The package and SHA-256 checksum are written to `dist/`.
 
 - [x] Stage 1 foundation: project layout, x86/x64 component project, x64 agent project, shared RGB parsing, native test project, CI and package script.
 - [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
-- [ ] Stage 2 CI verification and installed-host lifecycle validation.
+- [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.\n- [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
 - [ ] Stage 3: Windows Accent Engine.
 - [ ] Stage 4: Taskbar Tint Engine.
 - [ ] Stage 5: session lifecycle and crash recovery.
