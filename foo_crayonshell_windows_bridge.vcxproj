@@ -43,6 +43,7 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>
         $(ProjectDir)src\shared;
+        $(ProjectDir)vendor;
         $(ProjectDir)vendor\foobar2000;
         $(ProjectDir)vendor\foobar2000\SDK;
         $(ProjectDir)vendor\foobar2000\helpers;
