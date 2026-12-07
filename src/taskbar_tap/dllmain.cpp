@@ -23,18 +23,43 @@ bool is_explorer_process() noexcept {
     return _wcsicmp(filename, L"explorer.exe") == 0;
 }
 
+// The bridge may time out and remove the Windows hook while XAML Diagnostics
+// is still initializing. Hold an Explorer-side module reference for the entire
+// installer thread so UnhookWindowsHookEx/FreeLibrary in the helper cannot
+// unload code that this thread is still executing. Successful
+// InitializeXamlDiagnosticsEx initialization pins the TAP for Explorer's
+// lifetime; this reference is released atomically when the installer exits.
+DWORD WINAPI install_with_module_reference(void* parameter) noexcept {
+    const auto module = static_cast<HMODULE>(parameter);
+    const DWORD result = craybridge::taskbar_tap::TapSite::install(nullptr);
+    ::FreeLibraryAndExitThread(module, result);
+    return result;
+}
+
 }
 
 extern "C" __declspec(dllexport) LRESULT CALLBACK
 CrayonShellTaskbarTintHookProc(int code, WPARAM wparam, LPARAM lparam) noexcept {
     if (code >= 0 && ::InterlockedCompareExchange(&g_install_started, 1, 0) == 0) {
+        HMODULE module_reference = nullptr;
+        const auto module_address = reinterpret_cast<LPCWSTR>(
+            &CrayonShellTaskbarTintHookProc);
+        if (!::GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                module_address,
+                &module_reference)) {
+            ::InterlockedExchange(&g_install_started, 0);
+            return ::CallNextHookEx(nullptr, code, wparam, lparam);
+        }
+
         // The hook callback runs after DLL_PROCESS_ATTACH has returned, so the
         // XAML diagnostics setup never blocks the loader lock.
         HANDLE thread = ::CreateThread(nullptr, 0,
-            craybridge::taskbar_tap::TapSite::install, nullptr, 0, nullptr);
+            install_with_module_reference, module_reference, 0, nullptr);
         if (thread) {
             ::CloseHandle(thread);
         } else {
+            ::FreeLibrary(module_reference);
             ::InterlockedExchange(&g_install_started, 0);
         }
     }
