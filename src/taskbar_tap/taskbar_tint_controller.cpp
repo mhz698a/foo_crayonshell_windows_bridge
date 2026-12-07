@@ -12,9 +12,19 @@ namespace wuxm = winrt::Windows::UI::Xaml::Media;
 namespace wuxs = winrt::Windows::UI::Xaml::Shapes;
 
 TaskbarTintController::TaskbarTintController()
-    : dispatcher_(winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {}
+    : dispatcher_(winrt::Windows::System::DispatcherQueue::GetForCurrentThread()),
+      callback_lifetime_(std::make_shared<CallbackLifetime>()) {
+    callback_lifetime_->owner = this;
+}
 
 TaskbarTintController::~TaskbarTintController() {
+    // Invalidate queued dispatcher work and property-change callbacks before
+    // releasing the XAML elements they may otherwise access.
+    if (callback_lifetime_) {
+        std::lock_guard<std::recursive_mutex> lock(callback_lifetime_->mutex);
+        callback_lifetime_->owner = nullptr;
+    }
+
     for (auto& [handle, entry] : taskbars_) {
         try {
             if (entry.background && entry.fill_changed_token != 0) {
@@ -47,13 +57,31 @@ HRESULT TaskbarTintController::dispatch(
     if (!dispatcher_) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
 
     std::shared_ptr<DispatchResult> result;
+    const std::weak_ptr<CallbackLifetime> lifetime = callback_lifetime_;
     try {
         result = std::make_shared<DispatchResult>();
         result->completed = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!result->completed) return HRESULT_FROM_WIN32(::GetLastError());
 
         if (!dispatcher_.TryEnqueue(
-            [result, action = std::move(action)]() mutable {
+            [result, lifetime, action = std::move(action)]() mutable {
+                const auto callback_lifetime = lifetime.lock();
+                if (!callback_lifetime
+                    || result->cancelled.load(std::memory_order_acquire)) {
+                    result->status = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    ::SetEvent(result->completed);
+                    return;
+                }
+
+                std::lock_guard<std::recursive_mutex> lifetime_lock(
+                    callback_lifetime->mutex);
+                if (!callback_lifetime->owner
+                    || result->cancelled.load(std::memory_order_acquire)) {
+                    result->status = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                    ::SetEvent(result->completed);
+                    return;
+                }
+
                 try {
                     result->status = action(result->count);
                 } catch (...) {
@@ -69,9 +97,14 @@ HRESULT TaskbarTintController::dispatch(
 
     const DWORD wait = ::WaitForSingleObject(result->completed, 2500);
     if (wait != WAIT_OBJECT_0) {
-        return wait == WAIT_TIMEOUT
-            ? HRESULT_FROM_WIN32(ERROR_TIMEOUT)
-            : HRESULT_FROM_WIN32(::GetLastError());
+        if (wait == WAIT_TIMEOUT) {
+            // The dispatcher may still own the queued closure. Mark it
+            // cancelled so it cannot execute a stale operation after this
+            // request has already timed out.
+            result->cancelled.store(true, std::memory_order_release);
+            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        }
+        return HRESULT_FROM_WIN32(::GetLastError());
     }
     taskbar_count = result->count;
     return result->status;
@@ -97,11 +130,21 @@ void TaskbarTintController::register_background(
     entry.original_fill = shape.Fill();
     entry.applied_fill = nullptr;
     entry.original_fill_captured = true;
+    // Property-change notifications can outlive the visual-tree event that
+    // registered them. Use a guarded weak lifetime instead of retaining a raw
+    // controller pointer in a delegate owned by Explorer's XAML tree.
+    const std::weak_ptr<CallbackLifetime> lifetime = callback_lifetime_;
     entry.fill_changed_token = shape.RegisterPropertyChangedCallback(
         wuxs::Shape::FillProperty(),
-        [this](const wux::DependencyObject& sender,
-               const wux::DependencyProperty& property) {
-            on_fill_changed(sender, property);
+        [lifetime](const wux::DependencyObject& sender,
+                   const wux::DependencyProperty& property) {
+            const auto callback_lifetime = lifetime.lock();
+            if (!callback_lifetime) return;
+
+            std::lock_guard<std::recursive_mutex> lock(callback_lifetime->mutex);
+            if (callback_lifetime->owner) {
+                callback_lifetime->owner->on_fill_changed(sender, property);
+            }
         });
 
     if (has_requested_color_ && entry.original_fill_captured) apply_to_registered(entry);
