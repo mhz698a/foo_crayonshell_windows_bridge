@@ -354,6 +354,22 @@ ipc::TaskbarStatusPayload TaskbarTintEngine::apply(
         result.win32_error = ERROR_NOT_READY;
         return result;
     }
+
+    // A matching request must not create a new job while the existing Explorer
+    // hook is injecting, waiting for the taskbar tree, or already applied.
+    // Advancing desired_job_id_ during injection cancels the current pipe
+    // handshake and can cause repeated hook injection into Explorer.
+    const bool same_active_request = desired_active_
+        && desired_rgb_ == rgb
+        && desired_alpha_ == alpha;
+    const bool request_in_progress_or_applied =
+        status_.state == ipc::TaskbarTintState::Injecting
+        || status_.state == ipc::TaskbarTintState::WaitingForTaskbar
+        || status_.state == ipc::TaskbarTintState::Applied;
+    if (same_active_request && request_in_progress_or_applied) {
+        return status_;
+    }
+
     desired_active_ = true;
     desired_rgb_ = rgb;
     desired_alpha_ = alpha;
@@ -369,6 +385,11 @@ ipc::TaskbarStatusPayload TaskbarTintEngine::apply(
 
 ipc::TaskbarStatusPayload TaskbarTintEngine::restore() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!desired_active_
+        && (status_.state == ipc::TaskbarTintState::Disabled
+            || status_.state == ipc::TaskbarTintState::Restoring)) {
+        return status_;
+    }
     desired_active_ = false;
     ++desired_job_id_;
     status_.job_id = desired_job_id_;
