@@ -12,7 +12,7 @@ VALIDATE_COMPONENT_FILENAME("foo_crayonshell_windows_bridge.dll");
 
 namespace craybridge::windows {
 
-class WindowsBridgeRuntime final : public initquit {
+class WindowsBridgeRuntime : public initquit {
 public:
     void on_init() override {
         // Keep foobar2000's UI-thread initialization callback minimal.
