@@ -219,14 +219,6 @@ bool run_windows_accent_engine_tests() {
     const auto palette = registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         palette != registry.values.end()
-            && palette->second.data[12] == 0x12
-            && palette->second.data[13] == 0x34
-            && palette->second.data[14] == 0x56
-            && palette->second.data[15] == 0,
-        "AccentPalette should remain unchanged until its per-surface slots are mapped");
-
-    passed &= expect(
-        palette != registry.values.end()
             && palette->second.data == original.find({explorer, L"AccentPalette"})->second.data,
         "AccentPalette should be preserved byte-for-byte by the Accent Engine");
 
