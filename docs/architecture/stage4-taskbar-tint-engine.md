@@ -14,6 +14,10 @@ The helper resolves `Shell_TrayWnd`, its owning TID/PID, verifies the image path
 
 The TAP has a CrayonShell-specific CLSID, pipe prefix, connection name and protocol. They do not reuse TranslucentTB identifiers. Explorer receives no arbitrary commands or paths over the pipe.
 
+The TAP installer retries XAML Diagnostics up to 60 times at 500 ms intervals and then waits up to 35 seconds for the visual-tree callback to become ready. The host-side Explorer pipe handshake therefore allows 90 seconds; a shorter host timeout could remove the hook while the injected installer thread was still executing. The hook callback takes an Explorer-side module reference before starting that thread and releases it only with `FreeLibraryAndExitThread` after the installer returns. This keeps a helper-side timeout or hook removal from unloading code beneath a live installer thread.
+
+XAML Fill-change callbacks no longer capture an unguarded controller pointer. They use a weak lifetime guard, and queued DispatcherQueue actions re-check that guard before touching controller state. Timed-out queued work is cancelled before it can execute as a stale color operation.
+
 ## Brush ownership and restore
 
 The TAP observes `IVisualTreeServiceCallback2`, matches DesktopWindowXamlSource to TaskbarFrame, and registers the BackgroundFill shape. It captures the original Brush object, applies a `SolidColorBrush` on the XAML DispatcherQueue and watches for Windows rebuilding the brush. External XAML brush replacements become the new restore baseline before the requested tint is reapplied. Restore assigns the exact captured Brush reference back; it does not synthesize an approximation.
