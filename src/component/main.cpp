@@ -4,6 +4,7 @@
 #include "http_service.h"
 #include "service_descriptor.h"
 #include "../shared/color_value.h"
+#include "../shared/http_payload.h"
 #include "../shared/version.h"
 
 #include <Windows.h>
@@ -77,6 +78,16 @@ std::string error_json(std::string_view code, std::string_view message) {
         + std::string(code) + "\",\"message\":\"" + std::string(message) + "\"}}";
 }
 
+std::string agent_error_json(
+    std::string_view code,
+    std::string_view message,
+    unsigned long win32_error) {
+    return "{\"success\":false,\"error\":{\"code\":\""
+        + std::string(code) + "\",\"message\":\""
+        + std::string(message) + "\",\"win32Error\":"
+        + std::to_string(win32_error) + "}}";
+}
+
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
     switch (result) {
     case ipc::AccentResultCode::Success: return "success";
@@ -145,53 +156,6 @@ std::string taskbar_status_json(const ipc::TaskbarStatusPayload& status) {
         + "\",\"alpha\":" + std::to_string(status.alpha)
         + ",\"taskbarCount\":" + std::to_string(status.taskbar_count)
         + ",\"jobId\":" + std::to_string(status.job_id) + "}";
-}
-
-bool parse_taskbar_body(
-    std::string_view body,
-    std::uint32_t& rgb,
-    std::uint32_t& alpha) noexcept {
-    constexpr std::string_view prefix = "{\"color\":\"#";
-    constexpr std::string_view separator = "\",\"alpha\":";
-    if (!body.starts_with(prefix) || body.size() < prefix.size() + 6 + separator.size() + 2
-        || body.back() != '}') return false;
-
-    const auto color_text = body.substr(prefix.size(), 6);
-    const auto separator_offset = prefix.size() + 6;
-    if (body.substr(separator_offset, separator.size()) != separator) return false;
-
-    const auto alpha_text = body.substr(
-        separator_offset + separator.size(),
-        body.size() - separator_offset - separator.size() - 1);
-    if (alpha_text.empty() || alpha_text.size() > 3) return false;
-
-    unsigned int parsed_alpha = 0;
-    const auto conversion = std::from_chars(
-        alpha_text.data(), alpha_text.data() + alpha_text.size(), parsed_alpha);
-    if (conversion.ec != std::errc{}
-        || conversion.ptr != alpha_text.data() + alpha_text.size()
-        || parsed_alpha > 255) return false;
-
-    std::wstring wide_color;
-    try {
-        wide_color.reserve(color_text.size());
-        for (const char ch : color_text) {
-            if (!((ch >= '0' && ch <= '9')
-                || (ch >= 'A' && ch <= 'F')
-                || (ch >= 'a' && ch <= 'f'))) return false;
-            wide_color.push_back(static_cast<unsigned char>(ch));
-        }
-    } catch (...) {
-        return false;
-    }
-    RgbColor parsed_color{};
-    if (!parse_rgb_hex(wide_color, parsed_color)) return false;
-
-    rgb = (static_cast<std::uint32_t>(parsed_color.red) << 16)
-        | (static_cast<std::uint32_t>(parsed_color.green) << 8)
-        | static_cast<std::uint32_t>(parsed_color.blue);
-    alpha = parsed_alpha;
-    return true;
 }
 
 
@@ -310,9 +274,10 @@ http::Response handle_request(
     if (request.method == "GET" && request.target == "/api/v1/agent/health") {
         unsigned long error = ERROR_SUCCESS;
         if (!agent.ping(error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper is not connected or did not answer the IPC request.")};
+                "The Windows helper is not connected or did not answer the IPC request.",
+                error)};
         }
         return {200, "{\"success\":true,\"agent\":\"connected\",\"protocolVersion\":1}"};
     }
@@ -336,9 +301,10 @@ http::Response handle_request(
         ipc::AccentCapabilitiesPayload capabilities{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.query_accent_capabilities(capabilities, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return Accent Color capabilities.")};
+                "The Windows helper could not return Accent Color capabilities.",
+                error)};
         }
         const bool supported =
             (capabilities.flags & ipc::kAccentCapabilitySupported) != 0;
@@ -379,9 +345,10 @@ http::Response handle_request(
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.apply_accent(color, result, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not complete the Accent Color request.")};
+                "The Windows helper did not complete the Accent Color request.",
+                error)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
             const unsigned int status =
@@ -427,9 +394,10 @@ http::Response handle_request(
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.restore_accent(result, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not complete the Accent Color restore request.")};
+                "The Windows helper did not complete the Accent Color restore request.",
+                error)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
             return {
@@ -456,9 +424,10 @@ http::Response handle_request(
         ipc::TaskbarCapabilitiesPayload capabilities{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.query_taskbar_capabilities(capabilities, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return Taskbar Tint capabilities.")};
+                "The Windows helper could not return Taskbar Tint capabilities.",
+                error)};
         }
         const bool supported =
             (capabilities.flags & ipc::kTaskbarCapabilitySupported) != 0;
@@ -493,9 +462,10 @@ http::Response handle_request(
         ipc::TaskbarStatusPayload status{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.query_taskbar_status(status, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return the Taskbar Tint state.")};
+                "The Windows helper could not return the Taskbar Tint state.",
+                error)};
         }
         return {200, taskbar_status_json(status)};
     }
@@ -503,7 +473,7 @@ http::Response handle_request(
     if (request.method == "POST" && request.target == "/api/v1/taskbar/apply") {
         std::uint32_t rgb = 0;
         std::uint32_t alpha = 255;
-        if (!parse_taskbar_body(request.body, rgb, alpha)) {
+        if (!parse_taskbar_apply_body(request.body, rgb, alpha)) {
             return {400, error_json(
                 "INVALID_TASKBAR_TINT",
                 "Expected exactly a #RRGGBB color and an alpha value from 0 to 255.")};
@@ -511,9 +481,10 @@ http::Response handle_request(
         ipc::TaskbarStatusPayload status{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.apply_taskbar_tint(rgb, alpha, status, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not accept the Taskbar Tint request.")};
+                "The Windows helper did not accept the Taskbar Tint request.",
+                error)};
         }
         const unsigned int http_status =
             status.state == ipc::TaskbarTintState::Unsupported
@@ -532,9 +503,10 @@ http::Response handle_request(
         ipc::TaskbarStatusPayload status{};
         unsigned long error = ERROR_SUCCESS;
         if (!agent.restore_taskbar_tint(status, error)) {
-            return {503, error_json(
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not accept the Taskbar Tint restore request.")};
+                "The Windows helper did not accept the Taskbar Tint restore request.",
+                error)};
         }
         return {200, taskbar_status_json(status)};
     }
