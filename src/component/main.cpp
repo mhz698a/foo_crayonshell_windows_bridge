@@ -3,6 +3,7 @@
 #include "agent_process.h"
 #include "http_service.h"
 #include "service_descriptor.h"
+#include "../shared/color_value.h"
 #include "../shared/version.h"
 
 #include <Windows.h>
@@ -11,7 +12,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -74,6 +74,40 @@ std::string error_json(std::string_view code, std::string_view message) {
         + std::string(code) + "\",\"message\":\"" + std::string(message) + "\"}}";
 }
 
+const char* accent_result_name(ipc::AccentResultCode result) noexcept {
+    switch (result) {
+    case ipc::AccentResultCode::Success: return "success";
+    case ipc::AccentResultCode::Unsupported: return "unsupported";
+    case ipc::AccentResultCode::RegistryReadFailed: return "registry-read-failed";
+    case ipc::AccentResultCode::RegistryWriteFailed: return "registry-write-failed";
+    case ipc::AccentResultCode::ReadbackMismatch: return "readback-mismatch";
+    case ipc::AccentResultCode::NotificationFailed: return "notification-failed";
+    case ipc::AccentResultCode::RestoreFailed: return "restore-failed";
+    default: return "unknown";
+    }
+}
+
+bool parse_accent_body(std::string_view body, RgbColor& color) noexcept {
+    constexpr std::string_view prefix = "{\"color\":\"";
+    constexpr std::string_view suffix = "\"}";
+    if (body.size() != prefix.size() + 7 + suffix.size()
+        || body.substr(0, prefix.size()) != prefix
+        || body.substr(body.size() - suffix.size()) != suffix) {
+        return false;
+    }
+
+    std::wstring wide;
+    try {
+        wide.reserve(7);
+        for (const char ch : body.substr(prefix.size(), 7)) {
+            wide.push_back(static_cast<unsigned char>(ch));
+        }
+    } catch (...) {
+        return false;
+    }
+    return parse_rgb_hex(wide, color);
+}
+
 http::Response handle_request(
     const http::Request& request,
     AgentProcess& agent) {
@@ -112,6 +146,104 @@ http::Response handle_request(
         return {200, "{\"success\":true,\"agent\":\"pong\"}"};
     }
 
+    if (request.method == "GET" && request.target == "/api/v1/accent/capabilities") {
+        ipc::AccentCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_accent_capabilities(capabilities, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Accent Color capabilities.")};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kAccentCapabilitySupported) != 0;
+        const bool registry_access =
+            (capabilities.flags & ipc::kAccentCapabilityRegistryAccess) != 0;
+        const bool palette_available =
+            (capabilities.flags & ipc::kAccentCapabilityPaletteAvailable) != 0;
+        const std::string provider = capabilities.provider
+            == ipc::kAccentProviderWindows11RegistryV1
+            ? "windows11-registry-v1" : "none";
+        return {
+            200,
+            std::string("{\"success\":true,\"supported\":")
+                + (supported ? "true" : "false")
+                + ",\"provider\":\"" + provider
+                + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
+                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+                + ",\"build\":" + std::to_string(capabilities.windows_build)
+                + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
+                + "}"
+        };
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/accent/apply") {
+        RgbColor color{};
+        if (!parse_accent_body(request.body, color)) {
+            return {400, error_json(
+                "INVALID_ACCENT_COLOR",
+                "Expected JSON with a single #RRGGBB color property.")};
+        }
+
+        ipc::AccentResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.apply_accent(color, result, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Accent Color request.")};
+        }
+        if (result.result != ipc::AccentResultCode::Success) {
+            const unsigned int status =
+                result.result == ipc::AccentResultCode::Unsupported ? 409 : 503;
+            return {
+                status,
+                std::string("{\"success\":false,\"status\":\"")
+                    + accent_result_name(result.result)
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"windowsBuild\":" + std::to_string(result.windows_build) + "}"
+            };
+        }
+
+        return {
+            200,
+            std::string("{\"success\":true,\"status\":\"applied\",")
+                + "\"appliedRgb\":" + std::to_string(result.applied_rgb)
+                + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+                + ",\"readbackVerified\":"
+                + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
+                + ",\"notificationSent\":"
+                + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
+                + ",\"paletteUpdated\":"
+                + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false")
+                + "}"
+        };
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/accent/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The restore endpoint accepts an empty JSON object only.")};
+        }
+
+        ipc::AccentResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_accent(result, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Accent Color restore request.")};
+        }
+        if (result.result != ipc::AccentResultCode::Success) {
+            return {
+                503,
+                std::string("{\"success\":false,\"status\":\"")
+                    + accent_result_name(result.result)
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
+            };
+        }
+        return {200, "{\"success\":true,\"status\":\"restored\"}"};
+    }
+
     return {404, error_json("NOT_FOUND", "The requested Windows bridge endpoint does not exist.")};
 }
 
@@ -123,7 +255,7 @@ public:
         shutting_down_.store(false);
 
         // Resolve the foobar2000 profile while on its SDK callback thread.
-        // All process, HTTP, filesystem and pipe operations run on runtime_thread_.
+        // Process, HTTP, registry, IPC and notification operations run elsewhere.
         const auto profile_root = get_profile_root_path();
         if (profile_root.empty()) {
             OutputDebugStringA(
@@ -191,9 +323,6 @@ private:
             return;
         }
 
-        // Refresh the expiring descriptor on a worker thread. The descriptor is
-        // removed before the listener shuts down so CrayonShell cannot discover
-        // a stopped service during an orderly foobar2000 exit.
         std::unique_lock<std::mutex> lock(mutex_);
         while (!condition_.wait_for(
             lock, std::chrono::hours(6), [this] { return shutting_down_.load(); })) {

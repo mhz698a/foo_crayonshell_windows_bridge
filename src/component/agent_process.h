@@ -2,6 +2,9 @@
 
 #include <Windows.h>
 
+#include "../shared/agent_ipc_protocol.h"
+#include "../shared/color_value.h"
+
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -21,6 +24,17 @@ public:
         unsigned long& error_code) noexcept;
 
     [[nodiscard]] bool ping(unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_accent_capabilities(
+        ipc::AccentCapabilitiesPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_accent(
+        RgbColor color,
+        ipc::AccentResultPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool restore_accent(
+        ipc::AccentResultPayload& output,
+        unsigned long& error_code) noexcept;
+
     void stop() noexcept;
 
     [[nodiscard]] bool connected() const noexcept;
@@ -28,8 +42,12 @@ public:
 
 private:
     [[nodiscard]] bool exchange_locked(
-        unsigned short request_type,
-        unsigned short expected_response_type,
+        ipc::MessageType request_type,
+        const void* request_payload,
+        std::uint32_t request_size,
+        ipc::MessageType expected_response_type,
+        void* response_payload,
+        std::uint32_t response_size,
         unsigned long& error_code) noexcept;
 
     void stop_locked() noexcept;

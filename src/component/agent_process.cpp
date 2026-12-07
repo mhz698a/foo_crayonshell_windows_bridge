@@ -1,7 +1,5 @@
 #include "agent_process.h"
 
-#include "../shared/agent_ipc_protocol.h"
-
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -24,7 +22,7 @@ namespace {
 
 constexpr DWORD kPipeConnectTimeoutMs = 4000;
 constexpr DWORD kPipeIoTimeoutMs = 1500;
-constexpr DWORD kAgentShutdownTimeoutMs = 1000;
+constexpr DWORD kAgentShutdownTimeoutMs = 1500;
 constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
 
 bool current_user_security_descriptor(
@@ -134,8 +132,7 @@ bool write_all(HANDLE pipe, const void* source, DWORD size,
         const BOOL started = ::WriteFile(
             pipe, bytes + offset, size - offset, &written, &operation);
         if (!started && ::GetLastError() == ERROR_IO_PENDING) {
-            const DWORD wait = ::WaitForSingleObject(
-                operation.hEvent, kPipeIoTimeoutMs);
+            const DWORD wait = ::WaitForSingleObject(operation.hEvent, kPipeIoTimeoutMs);
             if (wait == WAIT_OBJECT_0) {
                 if (!::GetOverlappedResult(pipe, &operation, &written, FALSE)) {
                     error_code = ::GetLastError();
@@ -181,8 +178,7 @@ bool read_all(HANDLE pipe, void* destination, DWORD size,
         const BOOL started = ::ReadFile(
             pipe, bytes + offset, size - offset, &received, &operation);
         if (!started && ::GetLastError() == ERROR_IO_PENDING) {
-            const DWORD wait = ::WaitForSingleObject(
-                operation.hEvent, kPipeIoTimeoutMs);
+            const DWORD wait = ::WaitForSingleObject(operation.hEvent, kPipeIoTimeoutMs);
             if (wait == WAIT_OBJECT_0) {
                 if (!::GetOverlappedResult(pipe, &operation, &received, FALSE)) {
                     error_code = ::GetLastError();
@@ -212,10 +208,21 @@ bool read_all(HANDLE pipe, void* destination, DWORD size,
     return true;
 }
 
-bool send_frame(HANDLE pipe, ipc::MessageType type,
-                unsigned long& error_code) noexcept {
-    const auto frame = ipc::make_frame(type);
-    return write_all(pipe, &frame, sizeof(frame), error_code);
+bool send_frame(
+    HANDLE pipe,
+    ipc::MessageType type,
+    const void* payload,
+    std::uint32_t payload_size,
+    unsigned long& error_code) noexcept {
+    if (payload_size != ipc::expected_payload_size(type)
+        || payload_size > ipc::kMaximumPayloadBytes) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    const auto frame = ipc::make_frame(type, payload_size);
+    if (!write_all(pipe, &frame, sizeof(frame), error_code)) return false;
+    return payload_size == 0
+        || write_all(pipe, payload, payload_size, error_code);
 }
 
 bool receive_frame(HANDLE pipe, ipc::FrameHeader& frame,
@@ -320,12 +327,10 @@ bool AgentProcess::start(
             if (connect_error == ERROR_PIPE_CONNECTED) {
                 connected = TRUE;
             } else if (connect_error == ERROR_IO_PENDING) {
-                const DWORD wait = ::WaitForSingleObject(
-                    connect.hEvent, kPipeConnectTimeoutMs);
+                const DWORD wait = ::WaitForSingleObject(connect.hEvent, kPipeConnectTimeoutMs);
                 if (wait == WAIT_OBJECT_0) {
                     DWORD ignored = 0;
-                    connected = ::GetOverlappedResult(
-                        pipe_, &connect, &ignored, FALSE);
+                    connected = ::GetOverlappedResult(pipe_, &connect, &ignored, FALSE);
                 } else {
                     error_code = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
                 }
@@ -352,7 +357,7 @@ bool AgentProcess::start(
 
         ipc::FrameHeader hello{};
         if (!receive_frame(pipe_, hello, error_code)
-            || hello.type != ipc::MessageType::Hello) {
+            || hello.type != ipc::MessageType::Hello || hello.payload_size != 0) {
             if (error_code == ERROR_SUCCESS) error_code = ERROR_INVALID_DATA;
             stop_locked();
             return false;
@@ -368,22 +373,37 @@ bool AgentProcess::start(
 }
 
 bool AgentProcess::exchange_locked(
-    unsigned short request_type,
-    unsigned short expected_response_type,
+    ipc::MessageType request_type,
+    const void* request_payload,
+    std::uint32_t request_size,
+    ipc::MessageType expected_response_type,
+    void* response_payload,
+    std::uint32_t response_size,
     unsigned long& error_code) noexcept {
     if (pipe_ == INVALID_HANDLE_VALUE || process_ == nullptr) {
         error_code = ERROR_NOT_CONNECTED;
         return false;
     }
+    if (request_size != ipc::expected_payload_size(request_type)
+        || response_size != ipc::expected_payload_size(expected_response_type)
+        || (request_size != 0 && !request_payload)
+        || (response_size != 0 && !response_payload)) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
 
-    if (!send_frame(pipe_, static_cast<ipc::MessageType>(request_type), error_code)) {
+    if (!send_frame(pipe_, request_type, request_payload, request_size, error_code)) {
         return false;
     }
 
     ipc::FrameHeader response{};
     if (!receive_frame(pipe_, response, error_code)) return false;
-    if (static_cast<unsigned short>(response.type) != expected_response_type) {
+    if (response.type != expected_response_type || response.payload_size != response_size) {
         error_code = ERROR_INVALID_DATA;
+        return false;
+    }
+    if (response_size != 0
+        && !read_all(pipe_, response_payload, response_size, error_code)) {
         return false;
     }
 
@@ -394,18 +414,53 @@ bool AgentProcess::exchange_locked(
 bool AgentProcess::ping(unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return exchange_locked(
-        static_cast<unsigned short>(ipc::MessageType::Ping),
-        static_cast<unsigned short>(ipc::MessageType::Pong),
-        error_code);
+        ipc::MessageType::Ping, nullptr, 0,
+        ipc::MessageType::Pong, nullptr, 0, error_code);
+}
+
+bool AgentProcess::query_accent_capabilities(
+    ipc::AccentCapabilitiesPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryAccentCapabilities, nullptr, 0,
+        ipc::MessageType::AccentCapabilities, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_accent(
+    RgbColor color,
+    ipc::AccentResultPayload& output,
+    unsigned long& error_code) noexcept {
+    ipc::AccentApplyPayload request{};
+    request.rgb =
+        (static_cast<std::uint32_t>(color.red) << 16)
+        | (static_cast<std::uint32_t>(color.green) << 8)
+        | static_cast<std::uint32_t>(color.blue);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::ApplyAccent, &request, sizeof(request),
+        ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::restore_accent(
+    ipc::AccentResultPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::RestoreAccent, nullptr, 0,
+        ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
 }
 
 void AgentProcess::stop_locked() noexcept {
     if (pipe_ != INVALID_HANDLE_VALUE) {
         unsigned long ignored = ERROR_SUCCESS;
+        ipc::AccentResultPayload restore_result{};
         (void)exchange_locked(
-            static_cast<unsigned short>(ipc::MessageType::Shutdown),
-            static_cast<unsigned short>(ipc::MessageType::Acknowledgement),
-            ignored);
+            ipc::MessageType::RestoreAccent, nullptr, 0,
+            ipc::MessageType::AccentResult, &restore_result, sizeof(restore_result), ignored);
+        (void)exchange_locked(
+            ipc::MessageType::Shutdown, nullptr, 0,
+            ipc::MessageType::Acknowledgement, nullptr, 0, ignored);
         ::CancelIoEx(pipe_, nullptr);
         ::DisconnectNamedPipe(pipe_);
         ::CloseHandle(pipe_);
@@ -413,7 +468,7 @@ void AgentProcess::stop_locked() noexcept {
     }
 
     if (process_ != nullptr) {
-        DWORD wait = ::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);
+        const DWORD wait = ::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);
         if (wait == WAIT_TIMEOUT) {
             ::TerminateProcess(process_, ERROR_PROCESS_ABORTED);
             (void)::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);

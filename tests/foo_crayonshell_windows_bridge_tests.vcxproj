@@ -42,7 +42,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Ws2_32.lib;Bcrypt.lib;Advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Ws2_32.lib;Bcrypt.lib;Advapi32.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -51,8 +51,10 @@
     <ClCompile Include="ipc_protocol_tests.cpp" />
     <ClCompile Include="agent_ipc_tests.cpp" />
     <ClCompile Include="http_service_tests.cpp" />
+    <ClCompile Include="windows_accent_engine_tests.cpp" />
     <ClCompile Include="..\src\component\agent_process.cpp" />
     <ClCompile Include="..\src\component\http_service.cpp" />
+    <ClCompile Include="..\src\agent\windows_accent_engine.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -29,6 +29,20 @@ bool run_agent_ipc_tests() {
         }
     }
 
+    craybridge::windows::ipc::AccentCapabilitiesPayload capabilities{};
+    if (passed && !agent.query_accent_capabilities(capabilities, error)) {
+        std::cerr << "Accent capabilities IPC failed with Win32 error "
+                  << error << ".\n";
+        passed = false;
+    }
+
+    craybridge::windows::ipc::AccentResultPayload restore{};
+    if (passed && !agent.restore_accent(restore, error)) {
+        std::cerr << "Accent restore IPC failed with Win32 error "
+                  << error << ".\n";
+        passed = false;
+    }
+
     agent.stop();
     if (agent.connected()) {
         std::cerr << "AgentProcess remained connected after stop.\n";

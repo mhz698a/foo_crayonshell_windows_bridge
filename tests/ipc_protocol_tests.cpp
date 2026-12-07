@@ -3,16 +3,13 @@
 #include <iostream>
 #include <string_view>
 
-using craybridge::windows::ipc::FrameHeader;
-using craybridge::windows::ipc::MessageType;
-using craybridge::windows::ipc::is_valid_frame;
-using craybridge::windows::ipc::make_frame;
+using namespace craybridge::windows::ipc;
 
 namespace {
 
 bool expect(bool condition, std::string_view message) {
     if (condition) return true;
-    std::cerr << "FAILED: " << message << '\\n';
+    std::cerr << "FAILED: " << message << '\n';
     return false;
 }
 
@@ -32,7 +29,19 @@ bool run_ipc_protocol_tests() {
 
     frame = make_frame(MessageType::Ping);
     frame.payload_size = 1;
-    passed &= expect(!is_valid_frame(frame), "unexpected payload must fail");
+    passed &= expect(!is_valid_frame(frame), "unexpected ping payload must fail");
+
+    frame = make_frame(MessageType::ApplyAccent, sizeof(AccentApplyPayload));
+    passed &= expect(is_valid_frame(frame), "accent apply payload size should pass");
+
+    frame = make_frame(MessageType::AccentCapabilities, sizeof(AccentCapabilitiesPayload));
+    passed &= expect(is_valid_frame(frame), "accent capabilities response size should pass");
+
+    frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload));
+    passed &= expect(is_valid_frame(frame), "accent result response size should pass");
+
+    frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload) + 1);
+    passed &= expect(!is_valid_frame(frame), "incorrect accent result payload size must fail");
 
     frame = make_frame(MessageType::Ping);
     frame.flags = 1;
