@@ -34,6 +34,19 @@ public:
     [[nodiscard]] bool restore_accent(
         ipc::AccentResultPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_taskbar_capabilities(
+        ipc::TaskbarCapabilitiesPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_taskbar_tint(
+        std::uint32_t rgb, std::uint32_t alpha,
+        ipc::TaskbarStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool restore_taskbar_tint(
+        ipc::TaskbarStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_taskbar_status(
+        ipc::TaskbarStatusPayload& output,
+        unsigned long& error_code) noexcept;
 
     void stop() noexcept;
 

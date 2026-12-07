@@ -3,11 +3,13 @@
 bool run_color_value_tests();
 bool run_ipc_protocol_tests();
 bool run_windows_accent_engine_tests();
+bool run_taskbar_tap_protocol_tests();
 
 int main() {
     if (!run_color_value_tests()
         || !run_ipc_protocol_tests()
-        || !run_windows_accent_engine_tests()) {
+        || !run_windows_accent_engine_tests()
+        || !run_taskbar_tap_protocol_tests()) {
         std::cerr << "Windows bridge tests failed.\n";
         return 1;
     }

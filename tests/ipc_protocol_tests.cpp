@@ -24,7 +24,7 @@ bool run_ipc_protocol_tests() {
     passed &= expect(!is_valid_frame(frame), "unknown protocol major must fail");
 
     frame = make_frame(MessageType::Ping);
-    frame.protocol_minor = 1;
+    frame.protocol_minor = 2;
     passed &= expect(!is_valid_frame(frame), "newer protocol minor must fail");
 
     frame = make_frame(MessageType::Ping);
@@ -42,6 +42,18 @@ bool run_ipc_protocol_tests() {
 
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect accent result payload size must fail");
+
+    frame = make_frame(MessageType::SetTaskbarTint, sizeof(TaskbarApplyPayload));
+    passed &= expect(is_valid_frame(frame), "taskbar tint request payload size should pass");
+
+    frame = make_frame(MessageType::TaskbarCapabilities, sizeof(TaskbarCapabilitiesPayload));
+    passed &= expect(is_valid_frame(frame), "taskbar capabilities response payload size should pass");
+
+    frame = make_frame(MessageType::TaskbarStatus, sizeof(TaskbarStatusPayload));
+    passed &= expect(is_valid_frame(frame), "taskbar status response payload size should pass");
+
+    frame = make_frame(MessageType::SetTaskbarTint, sizeof(TaskbarApplyPayload) + 1);
+    passed &= expect(!is_valid_frame(frame), "incorrect taskbar tint payload size must fail");
 
     frame = make_frame(MessageType::Ping);
     frame.flags = 1;

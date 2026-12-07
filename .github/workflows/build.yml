@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Build, test and package (component x86/x64 + agent x64)
+    name: Build, test and package (component x86/x64 + agent and Explorer TAP x64)
     runs-on: windows-2022
     steps:
       - name: Checkout Windows bridge
@@ -82,6 +82,18 @@ jobs:
           msbuild foo_crayonshell_windows_bridge.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$solutionDir" /m /nologo /v:minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Restore Explorer TAP NuGet dependency
+        shell: pwsh
+        run: |
+          nuget restore src\taskbar_tap\packages.config -PackagesDirectory packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Explorer TAP x64
+        shell: pwsh
+        run: |
+          msbuild src\taskbar_tap\ExplorerTAP.vcxproj /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build x64 Windows agent
         shell: pwsh
         run: |
@@ -119,7 +131,7 @@ jobs:
       - name: Upload package and checksum
         uses: actions/upload-artifact@v6
         with:
-          name: foo_crayonshell_windows_bridge-x86-x64
+          name: foo_crayonshell_windows_bridge-x86-x64-taskbar-tint
           path: |
             dist/*.fb2k-component
             dist/*.sha256

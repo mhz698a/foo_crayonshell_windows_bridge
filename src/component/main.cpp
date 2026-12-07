@@ -9,6 +9,9 @@
 #include <Windows.h>
 
 #include <atomic>
+#include <charconv>
+#include <cstdint>
+#include <cstdio>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -110,6 +113,87 @@ bool parse_accent_body(std::string_view body, RgbColor& color) noexcept {
     return parse_rgb_hex(wide, color);
 }
 
+
+const char* taskbar_state_name(ipc::TaskbarTintState state) noexcept {
+    switch (state) {
+    case ipc::TaskbarTintState::Disabled: return "disabled";
+    case ipc::TaskbarTintState::Unsupported: return "unsupported";
+    case ipc::TaskbarTintState::ExplorerUnavailable: return "explorer-unavailable";
+    case ipc::TaskbarTintState::ExternalConflict: return "external-conflict";
+    case ipc::TaskbarTintState::Injecting: return "injecting";
+    case ipc::TaskbarTintState::WaitingForTaskbar: return "waiting-for-taskbar";
+    case ipc::TaskbarTintState::Applied: return "applied";
+    case ipc::TaskbarTintState::Restoring: return "restoring";
+    case ipc::TaskbarTintState::Error: return "error";
+    default: return "unknown";
+    }
+}
+
+std::string taskbar_status_json(const ipc::TaskbarStatusPayload& status) {
+    char color[8]{};
+    std::snprintf(color, sizeof(color), "#%06X",
+        static_cast<unsigned int>(status.applied_rgb & 0x00ffffffu));
+    const bool success = status.state != ipc::TaskbarTintState::Unsupported
+        && status.state != ipc::TaskbarTintState::ExternalConflict
+        && status.state != ipc::TaskbarTintState::Error;
+    return std::string("{\"success\":") + (success ? "true" : "false")
+        + ",\"state\":\""
+        + taskbar_state_name(status.state)
+        + "\",\"win32Error\":" + std::to_string(status.win32_error)
+        + ",\"explorerPid\":" + std::to_string(status.explorer_pid)
+        + ",\"requestedColor\":\"" + color
+        + "\",\"alpha\":" + std::to_string(status.alpha)
+        + ",\"taskbarCount\":" + std::to_string(status.taskbar_count)
+        + ",\"jobId\":" + std::to_string(status.job_id) + "}";
+}
+
+bool parse_taskbar_body(
+    std::string_view body,
+    std::uint32_t& rgb,
+    std::uint32_t& alpha) noexcept {
+    constexpr std::string_view prefix = "{\"color\":\"#";
+    constexpr std::string_view separator = "\",\"alpha\":";
+    if (!body.starts_with(prefix) || body.size() < prefix.size() + 6 + separator.size() + 2
+        || body.back() != '}') return false;
+
+    const auto color_text = body.substr(prefix.size(), 6);
+    const auto separator_offset = prefix.size() + 6;
+    if (body.substr(separator_offset, separator.size()) != separator) return false;
+
+    const auto alpha_text = body.substr(
+        separator_offset + separator.size(),
+        body.size() - separator_offset - separator.size() - 1);
+    if (alpha_text.empty() || alpha_text.size() > 3) return false;
+
+    unsigned int parsed_alpha = 0;
+    const auto conversion = std::from_chars(
+        alpha_text.data(), alpha_text.data() + alpha_text.size(), parsed_alpha);
+    if (conversion.ec != std::errc{}
+        || conversion.ptr != alpha_text.data() + alpha_text.size()
+        || parsed_alpha > 255) return false;
+
+    std::wstring wide_color;
+    try {
+        wide_color.reserve(color_text.size());
+        for (const char ch : color_text) {
+            if (!((ch >= '0' && ch <= '9')
+                || (ch >= 'A' && ch <= 'F')
+                || (ch >= 'a' && ch <= 'f'))) return false;
+            wide_color.push_back(static_cast<unsigned char>(ch));
+        }
+    } catch (...) {
+        return false;
+    }
+    RgbColor parsed_color{};
+    if (!parse_rgb_hex(wide_color, parsed_color)) return false;
+
+    rgb = (static_cast<std::uint32_t>(parsed_color.red) << 16)
+        | (static_cast<std::uint32_t>(parsed_color.green) << 8)
+        | static_cast<std::uint32_t>(parsed_color.blue);
+    alpha = parsed_alpha;
+    return true;
+}
+
 http::Response handle_request(
     const http::Request& request,
     AgentProcess& agent) {
@@ -205,9 +289,7 @@ http::Response handle_request(
                 std::string("{\"success\":false,\"status\":\"")
                     + accent_result_name(result.result)
                     + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                    + ",\"windowsBuild\":" + std::to_string(result.windows_build)
-                    + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
-                    + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb) + "}"
+                    + ",\"windowsBuild\":" + std::to_string(result.windows_build) + "}"
             };
         }
 
@@ -223,6 +305,8 @@ http::Response handle_request(
                 + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
                 + ",\"notificationSent\":"
                 + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
+                + ",\"paletteUpdated\":"
+                + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false")
                 + "}"
         };
     }
@@ -250,6 +334,94 @@ http::Response handle_request(
             };
         }
         return {200, "{\"success\":true,\"status\":\"restored\"}"};
+    }
+
+
+    if (request.method == "GET" && request.target == "/api/v1/taskbar/capabilities") {
+        ipc::TaskbarCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_taskbar_capabilities(capabilities, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Taskbar Tint capabilities.")};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kTaskbarCapabilitySupported) != 0;
+        const bool explorer_found =
+            (capabilities.flags & ipc::kTaskbarCapabilityExplorerFound) != 0;
+        const bool tap_available =
+            (capabilities.flags & ipc::kTaskbarCapabilityTapPayloadAvailable) != 0;
+        const bool workstation =
+            (capabilities.flags & ipc::kTaskbarCapabilityWorkstation) != 0;
+        const bool external_conflict =
+            (capabilities.flags & ipc::kTaskbarCapabilityExternalConflict) != 0;
+        const std::string provider = capabilities.provider
+            == ipc::kTaskbarTintProviderTranslucentTbXaml
+            ? "translucenttb-xaml-tap-2026.4" : "none";
+        return {
+            200,
+            std::string("{\"success\":true,\"supported\":")
+                + (supported ? "true" : "false")
+                + ",\"provider\":\"" + provider
+                + "\",\"windowsBuild\":" + std::to_string(capabilities.windows_build)
+                + ",\"explorerFound\":" + (explorer_found ? "true" : "false")
+                + ",\"tapPayloadAvailable\":" + (tap_available ? "true" : "false")
+                + ",\"workstation\":" + (workstation ? "true" : "false")
+                + ",\"externalTranslucentTbConflict\":"
+                + (external_conflict ? "true" : "false")
+                + ",\"state\":\"" + taskbar_state_name(
+                    static_cast<ipc::TaskbarTintState>(capabilities.state)) + "\"}"
+        };
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/taskbar/status") {
+        ipc::TaskbarStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_taskbar_status(status, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return the Taskbar Tint state.")};
+        }
+        return {200, taskbar_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/taskbar/apply") {
+        std::uint32_t rgb = 0;
+        std::uint32_t alpha = 255;
+        if (!parse_taskbar_body(request.body, rgb, alpha)) {
+            return {400, error_json(
+                "INVALID_TASKBAR_TINT",
+                "Expected exactly a #RRGGBB color and an alpha value from 0 to 255.")};
+        }
+        ipc::TaskbarStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.apply_taskbar_tint(rgb, alpha, status, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not accept the Taskbar Tint request.")};
+        }
+        const unsigned int http_status =
+            status.state == ipc::TaskbarTintState::Unsupported
+                || status.state == ipc::TaskbarTintState::ExternalConflict
+            ? 409
+            : status.state == ipc::TaskbarTintState::Error ? 503 : 200;
+        return {http_status, taskbar_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/taskbar/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The taskbar restore endpoint accepts an empty body or {} only.")};
+        }
+        ipc::TaskbarStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_taskbar_tint(status, error)) {
+            return {503, error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not accept the Taskbar Tint restore request.")};
+        }
+        return {200, taskbar_status_json(status)};
     }
 
     return {404, error_json("NOT_FOUND", "The requested Windows bridge endpoint does not exist.")};

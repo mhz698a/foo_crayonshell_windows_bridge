@@ -6,6 +6,8 @@ Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "foo_crayonshell_windows_bri
 EndProject
 Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "CrayonShell.WindowsAgent", "CrayonShell.WindowsAgent.vcxproj", "{9DAD1593-C6AC-4C16-9A37-D217C04D91B8}"
 EndProject
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "CrayonShell.ExplorerTAP", "src\taskbar_tap\ExplorerTAP.vcxproj", "{D2A46E11-7A8C-4C4B-95BA-1DC4F0D85C22}"
+EndProject
 Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "foo_crayonshell_windows_bridge_tests", "tests\foo_crayonshell_windows_bridge_tests.vcxproj", "{EAAE7BC4-3D7F-4B74-8E75-4B7C9DC7A1D3}"
 EndProject
 Global
@@ -38,5 +40,10 @@ Global
         {EAAE7BC4-3D7F-4B74-8E75-4B7C9DC7A1D3}.Debug|x64.Build.0 = Debug|x64
         {EAAE7BC4-3D7F-4B74-8E75-4B7C9DC7A1D3}.Release|x64.ActiveCfg = Release|x64
         {EAAE7BC4-3D7F-4B74-8E75-4B7C9DC7A1D3}.Release|x64.Build.0 = Release|x64
+
+        {D2A46E11-7A8C-4C4B-95BA-1DC4F0D85C22}.Debug|x64.ActiveCfg = Debug|x64
+        {D2A46E11-7A8C-4C4B-95BA-1DC4F0D85C22}.Debug|x64.Build.0 = Debug|x64
+        {D2A46E11-7A8C-4C4B-95BA-1DC4F0D85C22}.Release|x64.ActiveCfg = Release|x64
+        {D2A46E11-7A8C-4C4B-95BA-1DC4F0D85C22}.Release|x64.Build.0 = Release|x64
     EndGlobalSection
 EndGlobal

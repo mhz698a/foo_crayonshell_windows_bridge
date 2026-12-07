@@ -34,9 +34,9 @@
       <LanguageStandard>stdcpp20</LanguageStandard><CharacterSet>Unicode</CharacterSet><PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(ProjectDir)src\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX;WINVER=0x0A00;_WIN32_WINNT=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <Link><SubSystem>Console</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalDependencies>Advapi32.lib;User32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <Link><SubSystem>Console</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalDependencies>Advapi32.lib;User32.lib;Dwmapi.lib;Bcrypt.lib;Shell32.lib;Ole32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
     <ClCompile><Optimization>Disabled</Optimization><PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions><RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary></ClCompile>
@@ -48,9 +48,13 @@
   <ItemGroup>
     <ClCompile Include="src\agent\main.cpp" />
     <ClCompile Include="src\agent\windows_accent_engine.cpp" />
+    <ClCompile Include="src\agent\taskbar_tint_engine.cpp" />
     <ClInclude Include="src\shared\version.h" />
     <ClInclude Include="src\shared\agent_ipc_protocol.h" />
     <ClInclude Include="src\agent\windows_accent_engine.h" />
+    <ClInclude Include="src\agent\taskbar_tint_engine.h" />
+    <ClInclude Include="src\taskbar_tap\taskbar_tap_protocol.h" />
+    <ClInclude Include="src\taskbar_tap\constants.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

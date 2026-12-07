@@ -43,6 +43,27 @@ bool run_agent_ipc_tests() {
         passed = false;
     }
 
+    craybridge::windows::ipc::TaskbarCapabilitiesPayload taskbar_capabilities{};
+    if (passed && !agent.query_taskbar_capabilities(taskbar_capabilities, error)) {
+        std::cerr << "Taskbar capabilities IPC failed with Win32 error "
+                  << error << ".\\n";
+        passed = false;
+    }
+
+    craybridge::windows::ipc::TaskbarStatusPayload taskbar_restore{};
+    if (passed && !agent.restore_taskbar_tint(taskbar_restore, error)) {
+        std::cerr << "Taskbar restore IPC failed with Win32 error "
+                  << error << ".\\n";
+        passed = false;
+    }
+
+    craybridge::windows::ipc::TaskbarStatusPayload taskbar_status{};
+    if (passed && !agent.query_taskbar_status(taskbar_status, error)) {
+        std::cerr << "Taskbar status IPC failed with Win32 error "
+                  << error << ".\\n";
+        passed = false;
+    }
+
     agent.stop();
     if (agent.connected()) {
         std::cerr << "AgentProcess remained connected after stop.\n";

@@ -21,8 +21,8 @@ namespace craybridge::windows {
 namespace {
 
 constexpr DWORD kPipeConnectTimeoutMs = 4000;
-constexpr DWORD kPipeIoTimeoutMs = 1500;
-constexpr DWORD kAgentShutdownTimeoutMs = 1500;
+constexpr DWORD kPipeIoTimeoutMs = 4000;
+constexpr DWORD kAgentShutdownTimeoutMs = 5000;
 constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
 
 bool current_user_security_descriptor(
@@ -451,9 +451,55 @@ bool AgentProcess::restore_accent(
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
 }
 
+bool AgentProcess::query_taskbar_capabilities(
+    ipc::TaskbarCapabilitiesPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryTaskbarCapabilities, nullptr, 0,
+        ipc::MessageType::TaskbarCapabilities, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_taskbar_tint(
+    std::uint32_t rgb, std::uint32_t alpha,
+    ipc::TaskbarStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    if ((rgb & 0xff000000u) != 0 || alpha > 255) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    ipc::TaskbarApplyPayload request{rgb, alpha};
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::SetTaskbarTint, &request, sizeof(request),
+        ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::restore_taskbar_tint(
+    ipc::TaskbarStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::RestoreTaskbarTint, nullptr, 0,
+        ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_taskbar_status(
+    ipc::TaskbarStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryTaskbarStatus, nullptr, 0,
+        ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
+}
+
 void AgentProcess::stop_locked() noexcept {
     if (pipe_ != INVALID_HANDLE_VALUE) {
         unsigned long ignored = ERROR_SUCCESS;
+        ipc::TaskbarStatusPayload taskbar_restore{};
+        (void)exchange_locked(
+            ipc::MessageType::RestoreTaskbarTint, nullptr, 0,
+            ipc::MessageType::TaskbarStatus, &taskbar_restore, sizeof(taskbar_restore), ignored);
         ipc::AccentResultPayload restore_result{};
         (void)exchange_locked(
             ipc::MessageType::RestoreAccent, nullptr, 0,

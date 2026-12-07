@@ -1,11 +1,17 @@
 #include <Windows.h>
 
 #include <array>
+#include <charconv>
+#include <filesystem>
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 #include "../shared/agent_ipc_protocol.h"
+#include "../shared/color_value.h"
 #include "../shared/version.h"
+#include "taskbar_tint_engine.h"
 #include "windows_accent_engine.h"
 
 namespace {
@@ -57,7 +63,15 @@ bool is_expected_pipe(std::wstring_view name) noexcept {
     constexpr std::wstring_view prefix{kPipePrefix};
     return name.size() > prefix.size()
         && name.substr(0, prefix.size()) == prefix
-        && name.find_first_of(L"\\r\\n\\t") == std::wstring_view::npos;
+        && name.find_first_of(L"\r\n\t") == std::wstring_view::npos;
+}
+
+std::filesystem::path executable_directory() {
+    std::array<wchar_t, 32768> path{};
+    const DWORD length = ::GetModuleFileNameW(
+        nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0 || length >= path.size()) return {};
+    return std::filesystem::path(std::wstring_view(path.data(), length)).parent_path();
 }
 
 int run_agent(std::wstring_view pipe_name) {
@@ -94,6 +108,18 @@ int run_agent(std::wstring_view pipe_name) {
     WindowsSettingsNotifier notifier;
     WindowsAccentEngine accent(registry, notifier, detect_windows_version());
 
+    TaskbarTintEngine taskbar_tint;
+    unsigned long taskbar_start_error = ERROR_SUCCESS;
+    const auto helper_directory = executable_directory();
+    if (helper_directory.empty()
+        || !taskbar_tint.start(
+            helper_directory / L"CrayonShell.ExplorerTAP.dll",
+            taskbar_start_error)) {
+        OutputDebugStringA(
+            "CrayonShell.WindowsAgent: Taskbar Tint TAP payload is unavailable; "
+            "the taskbar API will report unsupported.\n");
+    }
+
     int exit_code = 0;
     bool orderly_shutdown = false;
     for (;;) {
@@ -111,8 +137,7 @@ int run_agent(std::wstring_view pipe_name) {
 
         case MessageType::QueryAccentCapabilities: {
             const auto capabilities = accent.capabilities();
-            if (!send_message(
-                    pipe, MessageType::AccentCapabilities,
+            if (!send_message(pipe, MessageType::AccentCapabilities,
                     &capabilities, sizeof(capabilities))) {
                 exit_code = kPipeFailureExitCode;
             }
@@ -155,7 +180,46 @@ int run_agent(std::wstring_view pipe_name) {
             break;
         }
 
+        case MessageType::QueryTaskbarCapabilities: {
+            const auto capabilities = taskbar_tint.capabilities();
+            if (!send_message(pipe, MessageType::TaskbarCapabilities,
+                    &capabilities, sizeof(capabilities))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::SetTaskbarTint: {
+            ipc::TaskbarApplyPayload payload{};
+            if (!read_all(pipe, &payload, sizeof(payload))) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            const auto result = taskbar_tint.apply(payload.rgb, payload.alpha);
+            if (!send_message(pipe, MessageType::TaskbarStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::RestoreTaskbarTint: {
+            const auto result = taskbar_tint.restore();
+            if (!send_message(pipe, MessageType::TaskbarStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::QueryTaskbarStatus: {
+            const auto result = taskbar_tint.status();
+            if (!send_message(pipe, MessageType::TaskbarStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
         case MessageType::Shutdown: {
+            taskbar_tint.stop();
             (void)accent.restore();
             if (!send_message(pipe, MessageType::Acknowledgement)) {
                 exit_code = kPipeFailureExitCode;
@@ -173,8 +237,8 @@ int run_agent(std::wstring_view pipe_name) {
     }
 
     if (!orderly_shutdown) {
-        // Best-effort cleanup on a broken/disconnected IPC channel. Crash-safe
-        // recovery is provided by the later durable session journal stage.
+        // The Explorer TAP restores its XAML brushes when this channel closes.
+        taskbar_tint.stop();
         (void)accent.restore();
     }
     ::CloseHandle(pipe);

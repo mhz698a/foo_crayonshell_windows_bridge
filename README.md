@@ -7,19 +7,19 @@ This repository is intentionally independent from `foo_crayonshell_bridge`, whic
 ## Responsibilities
 
 - Windows 11 user Accent Color synchronization.
-- Windows 11 taskbar tint synchronization.
+- Windows 11 taskbar tint synchronization, isolated from Accent Color.
 - Recovery of Windows values changed by this feature.
 - Communication between CrayonShell, the foobar2000 component and the Windows helper.
 
 ## Architecture
 
 - **foobar2000 component:** C++ component built for Win32/x86 and x64. It owns the authenticated loopback API and lifecycle coordination.
-- **Windows agent:** separate x64 process. Windows settings and Explorer operations will run here, never on foobar2000's UI thread.
+- **Windows agent:** separate x64 process. Windows settings and Explorer operations run here, never on foobar2000's UI thread. A private CrayonShell Explorer TAP is loaded only in Explorer for the XAML taskbar background.
 - **Shared native contracts:** validated color values and versioned IPC/API contracts.
 - **Tests:** native tests built and executed for Win32 and x64.
 - **Packaging:** multi-architecture `.fb2k-component` containing both component DLLs and the x64 agent payload.
 
-The helper connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The current protocol includes HELLO, PING/PONG, typed Accent Color capability/apply/restore messages and graceful shutdown. The helper performs user-scope registry operations and shell notifications; it does not attach to Explorer.
+The helper connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The current protocol includes HELLO, PING/PONG, typed Accent Color and Taskbar Tint capability/apply/restore/status messages and graceful shutdown. The helper performs user-scope registry operations and shell notifications. For Taskbar Tint it supervises a separate XAML TAP session in Explorer, verifies the Explorer PID/image/architecture, and restores original XAML brushes when the IPC channel closes.
 
 ## Build requirements
 
@@ -36,9 +36,10 @@ The workflow stages a pinned foobar2000 SDK revision under `vendor/`. SDK files 
 1. Stage the pinned foobar2000 SDK into `vendor/foobar2000/` and PFC into `vendor/pfc/` using the same layout as the CI workflow.
 2. Open `CrayonShellWindowsBridge.sln`.
 3. Build the component for Release / Win32 and Release / x64.
-4. Build `CrayonShell.WindowsAgent` for Release / x64.
-5. Build and run the native test project for Win32 and x64.
-6. Run `scripts/package-component.ps1 -Configuration Release`.
+4. Restore `src/taskbar_tap/packages.config` and build `src/taskbar_tap/ExplorerTAP.vcxproj` for Release / x64.
+5. Build `CrayonShell.WindowsAgent` for Release / x64.
+6. Build and run the native test project for Win32 and x64.
+7. Run `scripts/package-component.ps1 -Configuration Release`.
 
 The package and SHA-256 checksum are written to `dist/`.
 
@@ -50,10 +51,20 @@ The package and SHA-256 checksum are written to `dist/`.
 - [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
 - [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, exact in-memory snapshot/restore, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests.
 - [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
-- [ ] Stage 4: Taskbar Tint Engine.
+- [x] Stage 4 implementation: pinned TranslucentTB 2026.4 XAML TAP-derived taskbar background observer, per-session Explorer injection and isolated pipe, solid color + alpha, original Brush capture/restore, Explorer restart supervision, external TranslucentTB conflict detection, capabilities/status HTTP and IPC, and no changes to Start/border/classic taskbar.
+- [ ] Stage 4 CI verification and installed-host validation.
 - [ ] Stage 5: session lifecycle and crash recovery.
 - [ ] Stage 6: CrayonShell Theme Engine integration.
 - [ ] Stage 7: settings UI.
 - [ ] Stage 8: distribution and compatibility matrix.
 
 Stage 3 adds Windows Accent Color only. The first provider is restricted to native Windows 11 x64 Workstation builds 22000+, requires a working DWM color query, and leaves AccentPalette bytes and taskbar/start prevalence preferences unchanged. Taskbar tint, Explorer integration, durable crash-recovery journal and user-change ownership detection remain outside this stage. This CI package is not ready for daily installation until Stage 5 recovery and the installed foobar2000/WebView2 lifecycle validation are complete.
+
+
+## Stage 4 — Taskbar Tint
+
+The Taskbar Tint provider is limited to the modern Windows 11 XAML taskbar and only replaces the `TaskbarFrame/BackgroundFill` brush. It captures and restores the original Brush object, supports RGB plus alpha, supervises Explorer restarts, and reports an explicit conflict if an external `TranslucentTB.exe` process is present. It does not modify Start, taskbar borders, classic taskbars or an existing TranslucentTB installation.
+
+The TAP is adapted from TranslucentTB 2026.4 (GPL-3.0), pinned to `05bbdf57c8a185bfbb44e5f11457e45365994e82`. See `third_party/TranslucentTB-2026.4/NOTICE.md` and `LICENSE.md`. The final package contains the same helper/TAP payload beside both the root x86 component and the x64 component directory.
+
+Stage 4 source implementation is in place; CI verification and real Windows 11 desktop validation are pending. Do not install for daily use until the Stage 5 durable recovery work and installed foobar2000/WebView2 lifecycle validation are complete.

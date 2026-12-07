@@ -13,46 +13,69 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
 $x86Dll = Join-Path $repoRoot "bin\$($Configuration)_Win32\foo_crayonshell_windows_bridge.dll"
 $x64Dll = Join-Path $repoRoot "bin\$($Configuration)_x64\foo_crayonshell_windows_bridge.dll"
 $agentExe = Join-Path $repoRoot "bin\agent\$($Configuration)_x64\CrayonShell.WindowsAgent.exe"
+$tapDll = Join-Path $repoRoot "bin\agent\$($Configuration)_x64\CrayonShell.ExplorerTAP.dll"
+$thirdParty = Join-Path $repoRoot "third_party\TranslucentTB-2026.4"
+$tapLicense = Join-Path $thirdParty "LICENSE.md"
+$tapNotice = Join-Path $thirdParty "NOTICE.md"
 
-foreach ($requiredFile in @($x86Dll, $x64Dll, $agentExe)) {
-    if (-not (Test-Path $requiredFile)) {
-        throw "Required build output is missing: $requiredFile"
+foreach ($requiredFile in @($x86Dll, $x64Dll, $agentExe, $tapDll, $tapLicense, $tapNotice)) {
+    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+        throw "Required build output or third-party notice is missing: $requiredFile"
     }
 }
 
 $dist = Join-Path $repoRoot "dist"
 $stage = Join-Path $dist "stage"
-if (Test-Path $stage) {
+if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
+
 $x64Stage = Join-Path $stage "x64"
 $toolsStage = Join-Path $stage "tools"
-New-Item -ItemType Directory -Force -Path $x64Stage, $toolsStage | Out-Null
+$x64ToolsStage = Join-Path $x64Stage "tools"
+New-Item -ItemType Directory -Force -Path $x64Stage, $toolsStage, $x64ToolsStage | Out-Null
 
-# foobar2000 package convention: x86 DLL at the root, x64 DLL under x64/.
-# The independent x64 agent is included as a payload for later controlled extraction.
+# foobar2000 resolves each component's adjacent tools/ directory independently.
+# Duplicate the same x64 helper/TAP payload beside the root x86 and x64 DLLs.
 Copy-Item -LiteralPath $x86Dll -Destination (Join-Path $stage "foo_crayonshell_windows_bridge.dll") -Force
 Copy-Item -LiteralPath $x64Dll -Destination (Join-Path $x64Stage "foo_crayonshell_windows_bridge.dll") -Force
-Copy-Item -LiteralPath $agentExe -Destination (Join-Path $toolsStage "CrayonShell.WindowsAgent.exe") -Force
+
+foreach ($toolsDirectory in @($toolsStage, $x64ToolsStage)) {
+    Copy-Item -LiteralPath $agentExe -Destination (Join-Path $toolsDirectory "CrayonShell.WindowsAgent.exe") -Force
+    Copy-Item -LiteralPath $tapDll -Destination (Join-Path $toolsDirectory "CrayonShell.ExplorerTAP.dll") -Force
+    Copy-Item -LiteralPath $tapLicense -Destination (Join-Path $toolsDirectory "TranslucentTB-2026.4-LICENSE.md") -Force
+    Copy-Item -LiteralPath $tapNotice -Destination (Join-Path $toolsDirectory "TranslucentTB-2026.4-NOTICE.md") -Force
+}
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $packageName = "foo_crayonshell_windows_bridge-$version-x86-x64.fb2k-component"
 $packagePath = Join-Path $dist $packageName
-if (Test-Path $packagePath) {
+if (Test-Path -LiteralPath $packagePath) {
     Remove-Item -LiteralPath $packagePath -Force
 }
+
 $zip = [System.IO.Compression.ZipFile]::Open(
     $packagePath,
     [System.IO.Compression.ZipArchiveMode]::Create
 )
+
 try {
-    foreach ($entry in @(
+    $entries = @(
         @{ Source = (Join-Path $stage "foo_crayonshell_windows_bridge.dll"); Name = "foo_crayonshell_windows_bridge.dll" },
         @{ Source = (Join-Path $x64Stage "foo_crayonshell_windows_bridge.dll"); Name = "x64/foo_crayonshell_windows_bridge.dll" },
-        @{ Source = (Join-Path $toolsStage "CrayonShell.WindowsAgent.exe"); Name = "tools/CrayonShell.WindowsAgent.exe" }
-    )) {
+        @{ Source = (Join-Path $toolsStage "CrayonShell.WindowsAgent.exe"); Name = "tools/CrayonShell.WindowsAgent.exe" },
+        @{ Source = (Join-Path $toolsStage "CrayonShell.ExplorerTAP.dll"); Name = "tools/CrayonShell.ExplorerTAP.dll" },
+        @{ Source = (Join-Path $toolsStage "TranslucentTB-2026.4-LICENSE.md"); Name = "tools/TranslucentTB-2026.4-LICENSE.md" },
+        @{ Source = (Join-Path $toolsStage "TranslucentTB-2026.4-NOTICE.md"); Name = "tools/TranslucentTB-2026.4-NOTICE.md" },
+        @{ Source = (Join-Path $x64ToolsStage "CrayonShell.WindowsAgent.exe"); Name = "x64/tools/CrayonShell.WindowsAgent.exe" },
+        @{ Source = (Join-Path $x64ToolsStage "CrayonShell.ExplorerTAP.dll"); Name = "x64/tools/CrayonShell.ExplorerTAP.dll" },
+        @{ Source = (Join-Path $x64ToolsStage "TranslucentTB-2026.4-LICENSE.md"); Name = "x64/tools/TranslucentTB-2026.4-LICENSE.md" },
+        @{ Source = (Join-Path $x64ToolsStage "TranslucentTB-2026.4-NOTICE.md"); Name = "x64/tools/TranslucentTB-2026.4-NOTICE.md" }
+    )
+
+    foreach ($entry in $entries) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $zip,
             $entry.Source,
@@ -69,8 +92,9 @@ $hash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerI
 $hashPath = "$packagePath.sha256"
 "$hash  $packageName" | Set-Content -LiteralPath $hashPath -Encoding ascii
 
-Write-Host "x86 DLL:  $x86Dll"
-Write-Host "x64 DLL:  $x64Dll"
-Write-Host "Agent:    $agentExe"
-Write-Host "Package:  $packagePath"
-Write-Host "SHA256:   $hash"
+Write-Host "x86 DLL:    $x86Dll"
+Write-Host "x64 DLL:    $x64Dll"
+Write-Host "Agent:      $agentExe"
+Write-Host "Explorer TAP: $tapDll"
+Write-Host "Package:    $packagePath"
+Write-Host "SHA256:     $hash"
