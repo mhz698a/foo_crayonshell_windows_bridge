@@ -1,5 +1,6 @@
 #include "taskbar_tint_engine.h"
 
+#include "../shared/event_log.h"
 #include "../taskbar_tap/constants.h"
 #include "../taskbar_tap/taskbar_tap_protocol.h"
 
@@ -722,7 +723,12 @@ void TaskbarTintEngine::disconnect_explorer(bool restore_taskbar) noexcept {
         if (restore_taskbar) {
             ipc::TaskbarStatusPayload ignored{};
             unsigned long error = ERROR_SUCCESS;
-            (void)send_command(ipc::MessageType::RestoreTaskbarTint, nullptr, ignored, error);
+            if (!send_command(ipc::MessageType::RestoreTaskbarTint, nullptr, ignored, error)) {
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"TaskbarTintEngine", L"restore-before-disconnect", error,
+                    HRESULT_FROM_WIN32(error), connected_explorer_pid_,
+                    L"Could not restore the original taskbar Brush before closing the Explorer TAP pipe.");
+            }
             taskbar_tap::FrameHeader shutdown =
                 taskbar_tap::make_frame(taskbar_tap::MessageType::Shutdown);
             (void)write_all(pipe_, &shutdown, sizeof(shutdown), error);
@@ -853,6 +859,10 @@ void TaskbarTintEngine::worker_loop() noexcept {
             if (pipe_ != INVALID_HANDLE_VALUE) disconnect_explorer(true);
             publish_state(ipc::TaskbarTintState::Injecting);
             if (!connect_to_explorer(target, job_id, error)) {
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"TaskbarTintEngine", L"connect-explorer-session", error,
+                    HRESULT_FROM_WIN32(error), target.process_id,
+                    L"Explorer XAML Diagnostics session setup failed. See adjacent ExplorerTAP events for in-process initialization details.");
                 disconnect_explorer(false);
                 failed_explorer_pid_ = target.process_id;
                 failed_job_id_ = job_id;
@@ -890,6 +900,10 @@ void TaskbarTintEngine::worker_loop() noexcept {
                     response.taskbar_count);
                 continue;
             }
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"TaskbarTintEngine", L"send-taskbar-apply-command", error,
+                HRESULT_FROM_WIN32(error), target.process_id,
+                L"Explorer TAP did not accept the requested RGB/alpha taskbar brush operation.");
             disconnect_explorer(false);
             failed_explorer_pid_ = target.process_id;
             failed_job_id_ = job_id;

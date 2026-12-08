@@ -10,6 +10,7 @@
 
 #include "../shared/agent_ipc_protocol.h"
 #include "../shared/color_value.h"
+#include "../shared/event_log.h"
 #include "../shared/version.h"
 #include "taskbar_tint_engine.h"
 #include "windows_accent_engine.h"
@@ -93,9 +94,10 @@ int run_agent(
         registry, notifier, journal, detect_windows_version());
     DWORD recovery_error = ERROR_SUCCESS;
     if (!accent.recover_pending(recovery_error)) {
-        OutputDebugStringA(
-            "CrayonShell.WindowsAgent: Accent recovery journal could not be "
-            "recovered; Accent Color requests will fail closed.\n");
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"recover-accent-journal", recovery_error,
+            HRESULT_FROM_WIN32(recovery_error), 0,
+            L"Accent requests remain disabled until the durable recovery journal can be reconciled.");
     }
 
     TaskbarTintEngine taskbar_tint;
@@ -105,13 +107,20 @@ int run_agent(
         || !taskbar_tint.start(
             helper_directory / L"CrayonShell.ExplorerTAP.dll",
             taskbar_start_error)) {
-        OutputDebugStringA(
-            "CrayonShell.WindowsAgent: Taskbar Tint TAP payload is unavailable; "
-            "the taskbar API will report unsupported.\n");
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"start-taskbar-tint-engine",
+            helper_directory.empty() ? ERROR_PATH_NOT_FOUND : taskbar_start_error,
+            S_OK, 0,
+            L"Taskbar Tint worker could not start or resolve the adjacent ExplorerTAP DLL.");
     }
 
     std::wstring name(pipe_name);
     if (!::WaitNamedPipeW(name.c_str(), 5000)) {
+        const DWORD error = ::GetLastError();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"wait-for-component-pipe", error,
+            HRESULT_FROM_WIN32(error), 0,
+            L"Windows agent could not find the component's authenticated local IPC pipe.");
         std::wcerr << L"Bridge pipe was not available.\n";
         return kPipeFailureExitCode;
     }
@@ -120,6 +129,11 @@ int run_agent(
         name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
+        const DWORD error = ::GetLastError();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"connect-component-pipe", error,
+            HRESULT_FROM_WIN32(error), 0,
+            L"CreateFileW could not open the component's authenticated local IPC pipe.");
         std::wcerr << L"Unable to connect to the bridge pipe.\n";
         return kPipeFailureExitCode;
     }
@@ -127,6 +141,11 @@ int run_agent(
     DWORD mode = PIPE_READMODE_BYTE;
     if (!::SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr)
         || !send_message(pipe, MessageType::Hello)) {
+        const DWORD error = ::GetLastError();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"initialize-component-pipe-session", error,
+            HRESULT_FROM_WIN32(error), 0,
+            L"Could not configure the component pipe or send the Windows agent HELLO frame.");
         ::CloseHandle(pipe);
         return kPipeFailureExitCode;
     }

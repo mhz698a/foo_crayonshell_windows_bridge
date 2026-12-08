@@ -1,6 +1,7 @@
 // This TAP is adapted from the ExplorerTAP/XAML Diagnostics architecture in
 // TranslucentTB 2026.4 (GPL-3.0); see third_party/TranslucentTB-2026.4/.
 #include "taskbar_tint_controller.h"
+#include "../shared/event_log.h"
 
 #include <algorithm>
 #include <memory>
@@ -54,7 +55,13 @@ HRESULT TaskbarTintController::dispatch(
     std::function<HRESULT(std::uint32_t&)> action,
     std::uint32_t& taskbar_count) noexcept {
     taskbar_count = 0;
-    if (!dispatcher_) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+    if (!dispatcher_) {
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"dispatch-taskbar-operation", ERROR_NOT_READY,
+            HRESULT_FROM_WIN32(ERROR_NOT_READY), ::GetCurrentProcessId(),
+            L"DispatcherQueue::GetForCurrentThread returned no queue for the taskbar XAML controller.");
+        return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+    }
 
     std::shared_ptr<DispatchResult> result;
     const std::weak_ptr<CallbackLifetime> lifetime = callback_lifetime_;
@@ -86,9 +93,17 @@ HRESULT TaskbarTintController::dispatch(
                     result->status = action(result->count);
                 } catch (...) {
                     result->status = winrt::to_hresult();
+                    craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                        L"ExplorerTAP", L"dispatcher-taskbar-action", ERROR_SUCCESS,
+                        result->status, ::GetCurrentProcessId(),
+                        L"A queued taskbar operation threw while executing on the XAML DispatcherQueue.");
                 }
                 ::SetEvent(result->completed);
             })) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"enqueue-taskbar-dispatcher-operation", ERROR_NOT_READY,
+                HRESULT_FROM_WIN32(ERROR_NOT_READY), ::GetCurrentProcessId(),
+                L"DispatcherQueue::TryEnqueue rejected the requested taskbar brush operation.");
             return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         }
     } catch (...) {
@@ -102,6 +117,10 @@ HRESULT TaskbarTintController::dispatch(
             // cancelled so it cannot execute a stale operation after this
             // request has already timed out.
             result->cancelled.store(true, std::memory_order_release);
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"wait-for-taskbar-dispatcher", ERROR_TIMEOUT,
+                HRESULT_FROM_WIN32(ERROR_TIMEOUT), ::GetCurrentProcessId(),
+                L"Taskbar XAML dispatcher did not complete an operation within 2500 ms; queued work was marked cancelled.");
             return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         }
         return HRESULT_FROM_WIN32(::GetLastError());
@@ -143,7 +162,15 @@ void TaskbarTintController::register_background(
 
             std::lock_guard<std::recursive_mutex> lock(callback_lifetime->mutex);
             if (callback_lifetime->owner) {
-                callback_lifetime->owner->on_fill_changed(sender, property);
+                try {
+                    callback_lifetime->owner->on_fill_changed(sender, property);
+                } catch (...) {
+                    const HRESULT error = winrt::to_hresult();
+                    craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                        L"ExplorerTAP", L"taskbar-background-property-callback", ERROR_SUCCESS,
+                        error, ::GetCurrentProcessId(),
+                        L"Shape.Fill property-change callback failed while reconciling a Windows brush replacement.");
+                }
             }
         });
 
