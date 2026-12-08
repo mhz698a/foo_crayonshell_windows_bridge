@@ -201,11 +201,31 @@ public:
 
     void refresh_now() noexcept {
         const HWND foreground_window = ::GetForegroundWindow();
-        DWORD process_id = 0;
-        if (foreground_window) {
-            (void)::GetWindowThreadProcessId(foreground_window, &process_id);
+        const DWORD host_process_id = ::GetCurrentProcessId();
+        if (!foreground_window) {
+            foreground_.store(false);
+            return;
         }
-        foreground_.store(process_id == ::GetCurrentProcessId());
+
+        // WebView2 can focus a child or owned HWND whose immediate process/window
+        // is not the foobar2000 frame. Resolve the complete root-owner chain before
+        // deciding that CrayonShell has lost foreground focus.
+        const HWND candidates[]{
+            foreground_window,
+            ::GetAncestor(foreground_window, GA_ROOT),
+            ::GetAncestor(foreground_window, GA_ROOTOWNER)
+        };
+        bool belongs_to_host = false;
+        for (const HWND candidate : candidates) {
+            if (!candidate) continue;
+            DWORD candidate_process_id = 0;
+            if (::GetWindowThreadProcessId(candidate, &candidate_process_id) != 0
+                && candidate_process_id == host_process_id) {
+                belongs_to_host = true;
+                break;
+            }
+        }
+        foreground_.store(belongs_to_host);
     }
 
 private:
