@@ -178,15 +178,10 @@ void pipe_loop(HANDLE pipe) noexcept {
 } // namespace
 
 HINSTANCE TapSite::s_module = nullptr;
-HANDLE TapSite::s_ready_event = nullptr;
 winrt::weak_ref<VisualTreeWatcher> TapSite::s_watcher;
 
 void TapSite::set_module(HINSTANCE module) noexcept {
     s_module = module;
-}
-
-void TapSite::set_ready_event(HANDLE event) noexcept {
-    s_ready_event = event;
 }
 
 winrt::com_ptr<VisualTreeWatcher> TapSite::get_watcher() noexcept {
@@ -200,10 +195,6 @@ winrt::com_ptr<VisualTreeWatcher> TapSite::get_watcher() noexcept {
 DWORD WINAPI TapSite::install(void*) noexcept {
     try {
         if (!s_module) return ERROR_INVALID_HANDLE;
-        if (!s_ready_event) {
-            s_ready_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!s_ready_event) return ::GetLastError();
-        }
 
         std::wstring token;
         if (!parse_module_token(s_module, token)) return ERROR_INVALID_NAME;
@@ -213,14 +204,12 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         const DWORD module_length = ::GetModuleFileNameW(
             s_module, module_path.data(), static_cast<DWORD>(module_path.size()));
         if (module_length == 0 || module_length >= module_path.size()) {
-            if (s_ready_event) ::SetEvent(s_ready_event);
             return ::GetLastError();
         }
 
         HMODULE xaml = ::LoadLibraryExW(
             L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!xaml) {
-            if (s_ready_event) ::SetEvent(s_ready_event);
             return ::GetLastError();
         }
 
@@ -229,7 +218,6 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         if (!initialize) {
             const DWORD error = ::GetLastError();
             ::FreeLibrary(xaml);
-            if (s_ready_event) ::SetEvent(s_ready_event);
             return error;
         }
 
@@ -249,12 +237,41 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         ::FreeLibrary(xaml);
 
         if (FAILED(hr)) {
-            if (s_ready_event) ::SetEvent(s_ready_event);
             return static_cast<DWORD>(hr);
         }
-        if (s_ready_event
-            && ::WaitForSingleObject(s_ready_event, 35000) != WAIT_OBJECT_0) {
-            return WAIT_TIMEOUT;
+
+        // AdviseVisualTreeChange is invoked from a worker because XAML
+        // Diagnostics marshals its callback to the XAML thread. The installer
+        // owns that worker and joins it before returning. Its enclosing hook
+        // thread retains a module reference until TapSite::install completes,
+        // so a slow diagnostics call can never outlive the TAP image.
+        auto watcher = get_watcher();
+        if (!watcher) return ERROR_NOT_READY;
+
+        HANDLE advise_completed = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!advise_completed) return ::GetLastError();
+
+        HRESULT advise_result = E_FAIL;
+        std::thread advise_thread([watcher, advise_completed, &advise_result] {
+            advise_result = watcher->advise();
+            ::SetEvent(advise_completed);
+        });
+
+        const DWORD advise_wait = ::WaitForSingleObject(advise_completed, 35000);
+        if (advise_wait != WAIT_OBJECT_0) {
+            // Do not unload the DLL underneath a diagnostics call that has
+            // exceeded its expected startup window. A slow call is preferable
+            // to another Explorer access violation from executing unloaded code.
+            ::OutputDebugStringW(
+                L"CrayonShell Explorer TAP: AdviseVisualTreeChange exceeded 35 seconds; waiting for its worker before releasing the module.\n");
+            (void)::WaitForSingleObject(advise_completed, INFINITE);
+        }
+
+        advise_thread.join();
+        ::CloseHandle(advise_completed);
+
+        if (FAILED(advise_result)) {
+            return static_cast<DWORD>(advise_result);
         }
 
         HANDLE pipe = INVALID_HANDLE_VALUE;
@@ -263,7 +280,6 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         ::CloseHandle(pipe);
         return ERROR_SUCCESS;
     } catch (...) {
-        if (s_ready_event) ::SetEvent(s_ready_event);
         return ERROR_UNHANDLED_EXCEPTION;
     }
 }
@@ -273,7 +289,7 @@ HRESULT STDMETHODCALLTYPE TapSite::SetSite(IUnknown* site) {
         if (s_watcher.get()) return E_UNEXPECTED;
         m_site.copy_from(site);
         if (m_site) {
-            s_watcher = winrt::make_self<VisualTreeWatcher>(m_site, s_ready_event);
+            s_watcher = winrt::make_self<VisualTreeWatcher>(m_site);
         }
         return S_OK;
     } catch (...) {

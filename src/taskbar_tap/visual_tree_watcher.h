@@ -17,8 +17,8 @@ namespace craybridge::taskbar_tap {
 
 struct VisualTreeWatcher :
     winrt::implements<VisualTreeWatcher, IVisualTreeServiceCallback2> {
-    explicit VisualTreeWatcher(winrt::com_ptr<IUnknown> site,
-        HANDLE ready_event);
+    explicit VisualTreeWatcher(winrt::com_ptr<IUnknown> site);
+    [[nodiscard]] HRESULT advise() noexcept;
 
     VisualTreeWatcher(const VisualTreeWatcher&) = delete;
     VisualTreeWatcher& operator=(const VisualTreeWatcher&) = delete;
@@ -48,7 +48,6 @@ private:
     winrt::com_ptr<IXamlDiagnostics> m_diagnostics;
     TaskbarTintController m_controller;
     std::unordered_set<InstanceHandle> m_xaml_sources;
-    HANDLE m_ready_event = nullptr;
 };
 
 } // namespace craybridge::taskbar_tap

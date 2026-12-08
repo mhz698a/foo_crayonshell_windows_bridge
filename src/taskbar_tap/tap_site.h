@@ -12,7 +12,6 @@ class TapSite : public winrt::implements<TapSite, IObjectWithSite, winrt::non_ag
 public:
     static DWORD WINAPI install(void* parameter) noexcept;
     static void set_module(HINSTANCE module) noexcept;
-    static void set_ready_event(HANDLE event) noexcept;
     static winrt::com_ptr<VisualTreeWatcher> get_watcher() noexcept;
 
 private:
@@ -20,7 +19,6 @@ private:
     HRESULT STDMETHODCALLTYPE GetSite(REFIID iid, void** site) noexcept override;
 
     static HINSTANCE s_module;
-    static HANDLE s_ready_event;
     static winrt::weak_ref<VisualTreeWatcher> s_watcher;
     winrt::com_ptr<IUnknown> m_site;
 };

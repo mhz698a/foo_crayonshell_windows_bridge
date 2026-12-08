@@ -6,8 +6,6 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <oleauto.h>
 
-#include <thread>
-
 namespace craybridge::taskbar_tap {
 namespace wux = winrt::Windows::UI::Xaml;
 namespace wuxh = winrt::Windows::UI::Xaml::Hosting;
@@ -20,23 +18,16 @@ struct BstrHolder {
 };
 }
 
-VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site, HANDLE ready_event)
-    : m_diagnostics(site.as<IXamlDiagnostics>()), m_controller(),
-      m_ready_event(ready_event) {
-    std::thread([self = get_strong()] {
-        HRESULT advise_result = E_FAIL;
-        try {
-            advise_result =
-                self->m_diagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(self.get());
-        } catch (...) {
-            advise_result = winrt::to_hresult();
-        }
-        if (self->m_ready_event) ::SetEvent(self->m_ready_event);
-        if (FAILED(advise_result)) {
-            OutputDebugStringA(
-                "CrayonShell Explorer TAP: AdviseVisualTreeChange failed.\\n");
-        }
-    }).detach();
+VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site)
+    : m_diagnostics(site.as<IXamlDiagnostics>()), m_controller() {
+}
+
+HRESULT VisualTreeWatcher::advise() noexcept {
+    try {
+        return m_diagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(this);
+    } catch (...) {
+        return winrt::to_hresult();
+    }
 }
 
 HRESULT VisualTreeWatcher::apply(
