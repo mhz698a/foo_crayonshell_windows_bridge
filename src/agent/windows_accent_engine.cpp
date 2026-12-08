@@ -27,19 +27,25 @@ constexpr wchar_t kDwmKey[] = L"Software\\Microsoft\\Windows\\DWM";
 constexpr wchar_t kExplorerAccentKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
 constexpr wchar_t kDesktopKey[] = L"Control Panel\\Desktop";
+constexpr wchar_t kPersonalizeKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 
 struct ValueSpec {
     const wchar_t* key;
     const wchar_t* name;
 };
 
-constexpr std::array<ValueSpec, 6> kAccentTargets{{
+// DWM\ColorPrevalence and DWM\EnableWindowColorization are deliberately
+// excluded: they control the separate title-bar/window-border preference.
+constexpr std::size_t kLegacyAccentTargetCount = 6;
+constexpr std::array<ValueSpec, 7> kAccentTargets{{
     {kDwmKey, L"AccentColor"},
     {kDwmKey, L"ColorizationColor"},
     {kDwmKey, L"ColorizationAfterglow"},
     {kExplorerAccentKey, L"AccentColorMenu"},
     {kExplorerAccentKey, L"StartColorMenu"},
-    {kDesktopKey, L"AutoColorization"}
+    {kDesktopKey, L"AutoColorization"},
+    {kPersonalizeKey, L"ColorPrevalence"}
 }};
 
 std::uint32_t read_dword(const RegistryValue* value, std::uint32_t fallback) noexcept {
@@ -268,6 +274,15 @@ bool WindowsSettingsNotifier::notify(DWORD& error_code) noexcept {
         success = false;
         if (first_error == ERROR_SUCCESS) first_error = error_code;
     }
+    if (!send_setting_change(kPersonalizeKey, error_code)) {
+        success = false;
+        if (first_error == ERROR_SUCCESS) first_error = error_code;
+    }
+    // Tell the shell to rebuild its immersive color resources immediately.
+    if (!send_setting_change(L"ImmersiveColorSet", error_code)) {
+        success = false;
+        if (first_error == ERROR_SUCCESS) first_error = error_code;
+    }
 
     DWORD_PTR ignored = 0;
     if (::SendMessageTimeoutW(
@@ -342,11 +357,17 @@ WindowsAccentEngine::WindowsAccentEngine(
 
 bool WindowsAccentEngine::validate_journal(
     const RecoveryJournalData& data) const noexcept {
-    if (!data.accent_active || data.accent_entries.size() != kAccentTargets.size()) {
+    const auto entry_count = data.accent_entries.size();
+    if (!data.accent_active
+        || (entry_count != kLegacyAccentTargetCount
+            && entry_count != kAccentTargets.size())) {
         return false;
     }
 
-    for (const auto& target : kAccentTargets) {
+    // Six-entry journals belong to the previous bridge build and remain
+    // recoverable. New sessions contain the seventh Start/taskbar preference.
+    for (std::size_t i = 0; i < entry_count; ++i) {
+        const auto& target = kAccentTargets[i];
         const auto matches = std::count_if(
             data.accent_entries.begin(), data.accent_entries.end(),
             [&target](const RecoveryJournalEntry& entry) {
@@ -479,7 +500,8 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
     const bool registry_access =
         registry_.can_access(kDwmKey)
         && registry_.can_access(kExplorerAccentKey)
-        && registry_.can_access(kDesktopKey);
+        && registry_.can_access(kDesktopKey)
+        && registry_.can_access(kPersonalizeKey);
     if (registry_access) output.flags |= ipc::kAccentCapabilityRegistryAccess;
 
     std::uint32_t effective_color = 0;
@@ -573,6 +595,27 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             }
         }
 
+        // Upgrade an active six-entry journal before applying the new setting.
+        // Capture the current Start/taskbar checkbox state as its own baseline.
+        const auto has_taskbar_preference = std::any_of(
+            journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
+            [](const RecoveryJournalEntry& entry) {
+                return entry.key_path == kPersonalizeKey
+                    && entry.value_name == L"ColorPrevalence";
+            });
+        if (!has_taskbar_preference) {
+            RecoveryJournalEntry entry;
+            entry.key_path = kPersonalizeKey;
+            entry.value_name = L"ColorPrevalence";
+            if (!registry_.read(
+                    entry.key_path, entry.value_name, entry.original, error)) {
+                result.result = ipc::AccentResultCode::RegistryReadFailed;
+                result.win32_error = error;
+                return result;
+            }
+            journal_data.accent_entries.push_back(std::move(entry));
+        }
+
         const auto find_baseline = [&journal_data](
             std::wstring_view key, std::wstring_view name) -> const RegistryValue* {
             for (const auto& entry : journal_data.accent_entries) {
@@ -590,7 +633,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         const auto afterglow_alpha = static_cast<std::uint8_t>(
             read_dword(afterglow, 0xC4000000u) >> 24);
 
-        const std::array<RecoveryJournalEntry, 6> targets{{
+        const std::array<RecoveryJournalEntry, 7> targets{{
             {kDwmKey, L"AccentColor", {},
                 make_dword_value(to_abgr(color))},
             {kDwmKey, L"ColorizationColor", {},
@@ -602,7 +645,11 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             {kExplorerAccentKey, L"StartColorMenu", {},
                 make_dword_value(to_abgr(color))},
             {kDesktopKey, L"AutoColorization", {},
-                make_dword_value(0)}
+                make_dword_value(0)},
+            // Windows 11 "Show accent color on Start and taskbar".
+            // Do not change DWM\\ColorPrevalence (title bars/window borders).
+            {kPersonalizeKey, L"ColorPrevalence", {},
+                make_dword_value(1)}
         }};
 
         for (const auto& target : targets) {

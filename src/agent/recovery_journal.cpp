@@ -61,13 +61,15 @@ struct AllowedTarget {
     const wchar_t* name;
 };
 
-constexpr std::array<AllowedTarget, 6> kAllowedTargets{{
+constexpr std::size_t kLegacyTargetCount = 6;
+constexpr std::array<AllowedTarget, 7> kAllowedTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentColorMenu"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
-    {L"Control Panel\\Desktop", L"AutoColorization"}
+    {L"Control Panel\\Desktop", L"AutoColorization"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"}
 }};
 
 bool allowed_target(const RecoveryJournalEntry& entry) noexcept {
@@ -138,7 +140,9 @@ bool serialize(
     const RecoveryJournalData& input,
     std::vector<std::uint8_t>& output,
     DWORD& error_code) noexcept {
-    if (!input.accent_active || input.accent_entries.size() != kAllowedTargets.size()) {
+    const auto entry_count = input.accent_entries.size();
+    if (!input.accent_active
+        || (entry_count != kLegacyTargetCount && entry_count != kAllowedTargets.size())) {
         error_code = ERROR_INVALID_DATA;
         return false;
     }
@@ -174,6 +178,19 @@ bool serialize(
             append_bytes(payload, entry.value_name.data(), entry.value_name.size() * sizeof(wchar_t));
             append_bytes(payload, entry.original.data.data(), entry.original.data.size());
             append_bytes(payload, entry.expected.data.data(), entry.expected.data.size());
+        }
+
+        for (std::size_t i = 0; i < entry_count; ++i) {
+            const auto& target = kAllowedTargets[i];
+            const auto matches = std::count_if(
+                input.accent_entries.begin(), input.accent_entries.end(),
+                [&target](const RecoveryJournalEntry& entry) {
+                    return entry.key_path == target.key && entry.value_name == target.name;
+                });
+            if (matches != 1) {
+                error_code = ERROR_INVALID_DATA;
+                return false;
+            }
         }
 
         if (payload.size() > kMaximumJournalBytes - sizeof(JournalDiskHeader)) {
@@ -219,7 +236,8 @@ bool deserialize(
         || header.version != kJournalVersion
         || header.header_size != sizeof(JournalDiskHeader)
         || header.flags != 1u
-        || header.entry_count != kAllowedTargets.size()
+        || (header.entry_count != kLegacyTargetCount
+            && header.entry_count != kAllowedTargets.size())
         || header.payload_size != input.size() - sizeof(JournalDiskHeader)) {
         error_code = ERROR_INVALID_DATA;
         return false;
@@ -285,7 +303,7 @@ bool deserialize(
             return false;
         }
 
-        for (std::size_t i = 0; i < kAllowedTargets.size(); ++i) {
+        for (std::size_t i = 0; i < header.entry_count; ++i) {
             const auto matches = std::count_if(
                 output.accent_entries.begin(), output.accent_entries.end(),
                 [i](const RecoveryJournalEntry& entry) {

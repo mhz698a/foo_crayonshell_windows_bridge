@@ -19,13 +19,14 @@ struct Target {
     const wchar_t* name;
 };
 
-constexpr std::array<Target, 6> kTargets{{
+constexpr std::array<Target, 7> kTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentColorMenu"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
-    {L"Control Panel\\Desktop", L"AutoColorization"}
+    {L"Control Panel\\Desktop", L"AutoColorization"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"}
 }};
 
 RegistryValue dword(std::uint32_t value) {
@@ -103,14 +104,25 @@ bool run_recovery_journal_tests() {
     WindowsRecoveryJournalStore writer(journal_path);
     const auto expected = sample_journal();
     DWORD error = ERROR_SUCCESS;
-    passed &= expect(writer.save(expected, error),
-        "journal save should write an atomic protected journal");
+
+    auto legacy_expected = expected;
+    legacy_expected.accent_entries.pop_back();
+    passed &= expect(writer.save(legacy_expected, error),
+        "journal writer should continue accepting the previous six-entry format");
 
     // A new store instance simulates a new helper process after a crash.
     WindowsRecoveryJournalStore restarted(journal_path);
+    RecoveryJournalData recovered_legacy;
+    passed &= expect(restarted.load(recovered_legacy, error),
+        "a fresh helper instance should load a previous six-entry journal");
+    passed &= expect(equal_journal(legacy_expected, recovered_legacy),
+        "legacy journal round-trip should preserve the previous six entries");
+
+    passed &= expect(writer.save(expected, error),
+        "journal save should write the new seven-entry protected journal");
     RecoveryJournalData recovered;
     passed &= expect(restarted.load(recovered, error),
-        "a fresh helper instance should load the previous journal");
+        "a fresh helper instance should load the new journal");
     passed &= expect(equal_journal(expected, recovered),
         "journal round-trip should preserve original and expected registry bytes");
 

@@ -73,7 +73,6 @@ private:
     HANDLE process_ = nullptr;
     DWORD process_id_ = 0;
 
-    bool foreground_active_ = false;
     bool has_desired_accent_ = false;
     RgbColor desired_accent_{};
     bool has_desired_taskbar_ = false;

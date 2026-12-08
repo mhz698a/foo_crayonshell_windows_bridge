@@ -391,9 +391,9 @@ bool AgentProcess::start(
             return false;
         }
 
-        // Rehydrate the current desired state after a helper restart.
-        // Accent is foreground-scoped; Taskbar Tint remains process-scoped.
-        if (has_desired_accent_ && foreground_active_) {
+        // Native Windows Accent is persistent system personalization and must
+        // be re-applied after helper restart regardless of foreground focus.
+        if (has_desired_accent_) {
             ipc::AccentApplyPayload accent_request{};
             accent_request.rgb =
                 (static_cast<std::uint32_t>(desired_accent_.red) << 16)
@@ -506,33 +506,11 @@ bool AgentProcess::ping(unsigned long& error_code) noexcept {
 
 bool AgentProcess::set_foreground_active(
     bool active, unsigned long& error_code) noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (foreground_active_ == active) {
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
-    foreground_active_ = active;
-    if (!has_desired_accent_) {
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
-
-    if (!active) {
-        ipc::AccentResultPayload response{};
-        return exchange_locked(
-            ipc::MessageType::RestoreAccent, nullptr, 0,
-            ipc::MessageType::AccentResult, &response, sizeof(response), error_code);
-    }
-
-    ipc::AccentApplyPayload request{};
-    request.rgb =
-        (static_cast<std::uint32_t>(desired_accent_.red) << 16)
-        | (static_cast<std::uint32_t>(desired_accent_.green) << 8)
-        | static_cast<std::uint32_t>(desired_accent_.blue);
-    ipc::AccentResultPayload response{};
-    return exchange_locked(
-        ipc::MessageType::ApplyAccent, &request, sizeof(request),
-        ipc::MessageType::AccentResult, &response, sizeof(response), error_code);
+    // Kept as a compatibility hook for the foreground monitor. Native Windows
+    // Accent follows the active theme, not whether foobar2000 owns focus.
+    (void)active;
+    error_code = ERROR_SUCCESS;
+    return true;
 }
 
 bool AgentProcess::query_accent_capabilities(
@@ -556,14 +534,6 @@ bool AgentProcess::apply_accent(
     std::lock_guard<std::mutex> lock(mutex_);
     desired_accent_ = color;
     has_desired_accent_ = true;
-    if (!foreground_active_) {
-        output = {};
-        output.result = ipc::AccentResultCode::Success;
-        output.applied_rgb = request.rgb;
-        output.flags |= ipc::kAccentResultDeferredByFocus;
-        error_code = ERROR_SUCCESS;
-        return true;
-    }
     return exchange_locked(
         ipc::MessageType::ApplyAccent, &request, sizeof(request),
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);

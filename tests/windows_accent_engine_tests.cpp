@@ -159,12 +159,18 @@ void seed_registry(FakeRegistry& registry) {
     const std::wstring dwm = L"Software\\Microsoft\\Windows\\DWM";
     const std::wstring explorer =
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
+    const std::wstring personalize =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 
     registry.values[{dwm, L"AccentColor"}] = dword(0xFF332211u);
     registry.values[{dwm, L"ColorizationColor"}] = dword(0xC4112233u);
     registry.values[{dwm, L"ColorizationAfterglow"}] = dword(0xC4112233u);
     registry.values[{explorer, L"AccentColorMenu"}] = dword(0xFF332211u);
     registry.values[{explorer, L"StartColorMenu"}] = dword(0xFF332211u);
+    registry.values[{personalize, L"ColorPrevalence"}] = dword(0);
+    // The separate title-bar/window-border preference must not be altered.
+    registry.values[{dwm, L"ColorPrevalence"}] = dword(1);
+    registry.values[{dwm, L"EnableWindowColorization"}] = dword(1);
 
     RegistryValue palette;
     palette.exists = true;
@@ -219,6 +225,8 @@ bool run_windows_accent_engine_tests() {
     constexpr wchar_t explorer[] =
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent";
     constexpr wchar_t desktop[] = L"Control Panel\\Desktop";
+    constexpr wchar_t personalize[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 
     FakeRegistry registry;
     seed_registry(registry);
@@ -247,8 +255,8 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
-    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 6,
-        "successful apply should leave six owned registry values in the durable journal");
+    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 7,
+        "successful apply should journal Accent values and Start/taskbar preference");
     passed &= expect(
         applied.effective_rgb == 0x123456
             && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
@@ -262,10 +270,40 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(registry, desktop, L"AutoColorization") == 0,
         "manual accent should disable wallpaper auto-colorization while active");
+    passed &= expect(
+        get_dword(registry, personalize, L"ColorPrevalence") == 1,
+        "native accent apply should enable the Start/taskbar accent preference");
+    passed &= expect(
+        get_dword(registry, dwm, L"ColorPrevalence") == 1
+            && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
+        "native Accent must not alter the separate title-bar/window-border setting");
 
     const auto palette_before_restore = registry.values.find({explorer, L"AccentPalette"});
     const auto palette_copy = palette_before_restore == registry.values.end()
         ? RegistryValue{} : palette_before_restore->second;
+
+    // The previous build stored six entries and never owned ColorPrevalence
+    // under Themes\Personalize. Its pending recovery remains valid and must
+    // leave that new preference untouched.
+    FakeRegistry legacy_registry;
+    seed_registry(legacy_registry);
+    FakeJournal legacy_journal;
+    legacy_journal.data = journal.data;
+    legacy_journal.data.accent_entries.pop_back();
+    for (const auto& entry : legacy_journal.data.accent_entries) {
+        legacy_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
+    }
+    FakeNotifier legacy_notifier;
+    WindowsAccentEngine legacy_recovery(
+        legacy_registry, legacy_notifier, legacy_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(legacy_recovery.recover_pending(recovery_error),
+        "six-entry legacy journal should remain recoverable");
+    passed &= expect(
+        get_dword(legacy_registry, personalize, L"ColorPrevalence") == 0,
+        "legacy journal recovery must not claim the newly managed taskbar preference");
+    passed &= expect(!legacy_journal.data.accent_active,
+        "legacy journal should clear after a successful restore");
 
     // A second apply must keep the first baseline while updating the expected
     // owned values written by the bridge.
