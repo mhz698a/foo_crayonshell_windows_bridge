@@ -14,9 +14,17 @@ The helper resolves `Shell_TrayWnd`, its owning TID/PID, verifies the image path
 
 The TAP has a CrayonShell-specific CLSID, pipe prefix, connection name and protocol. They do not reuse TranslucentTB identifiers. Explorer receives no arbitrary commands or paths over the pipe.
 
-The TAP installer retries XAML Diagnostics up to 60 times at 500 ms intervals and then waits up to 35 seconds for the visual-tree callback to become ready. The host-side Explorer pipe handshake therefore allows 90 seconds; a shorter host timeout could remove the hook while the injected installer thread was still executing. The hook callback takes an Explorer-side module reference before starting that thread and releases it only with `FreeLibraryAndExitThread` after the installer returns. This keeps a helper-side timeout or hook removal from unloading code beneath a live installer thread.
+The TAP installer retries XAML Diagnostics up to 60 times at 500 ms intervals. After `InitializeXamlDiagnosticsEx` succeeds, it calls `IVisualTreeService3::AdviseVisualTreeChange` on a worker owned by the installer. The installer waits 35 seconds for the normal startup window; if the call is still running, it records a warning and continues waiting until the call actually returns. It then joins the worker before the install routine can exit. The worker is never detached, so its instruction pointer cannot outlive the code image.
 
-XAML Fill-change callbacks no longer capture an unguarded controller pointer. They use a weak lifetime guard, and queued DispatcherQueue actions re-check that guard before touching controller state. Timed-out queued work is cancelled before it can execute as a stale color operation.
+The hook callback takes an Explorer-side module reference with `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)` before starting the installer thread. It releases that reference only through `FreeLibraryAndExitThread` after the installer and its joined diagnostics worker return. The host-side pipe handshake allows 90 seconds, but a helper timeout or hook removal still cannot unload code beneath the live Explorer installer thread. The retained `VisualTreeWatcher` reference is protected by a mutex while XAML Diagnostics calls `SetSite` and while the installer retrieves the watcher.
+
+XAML Fill-change callbacks use a weak controller-lifetime guard instead of an unprotected raw pointer. Queued DispatcherQueue actions re-check the guard before touching controller state. Timed-out queued work is marked cancelled before it can execute as a stale color operation.
+
+## Event Viewer diagnostics
+
+The shared `src/shared/event_log.h` reporter calls `RegisterEventSourceW` and `ReportEventW` directly from the Windows agent and Explorer TAP. The source is `CrayonShell.WindowsBridge`, and each event includes the subsystem, operation, Win32 status and formatted system message, HRESULT, Explorer PID when applicable, and diagnostic context. Reports cover TAP initialization/registration, DispatcherQueue failures and timeouts, background-brush apply/restore failures, agent startup and IPC failures, and taskbar discovery timeout. The discovery timeout is logged before the helper caches that Explorer PID/request as unsupported, avoiding repeated injections.
+
+The message table is defined in `src/shared/event_messages.mc`. CI builds it into the resource-only `CrayonShell.WindowsEvents.dll` using `mc.exe`, `rc.exe` and `link.exe`; the package includes that resource and `register-event-source.ps1` beside both component architectures. Run the registration script once as Administrator to install the message resource under ProgramData and register the source in the Application log. This one-time setup is only for friendly Event Viewer message resolution; normal bridge/foobar2000 operation does not request elevation. Run the script with `-Unregister` to remove the source and its resource file.
 
 ## Brush ownership and restore
 
