@@ -5,6 +5,7 @@
 #include <windows.ui.xaml.hosting.desktopwindowxamlsource.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <oleauto.h>
+#include "../shared/event_log.h"
 
 namespace craybridge::taskbar_tap {
 namespace wux = winrt::Windows::UI::Xaml;
@@ -100,7 +101,12 @@ HRESULT STDMETHODCALLTYPE VisualTreeWatcher::OnVisualTreeChange(
     }
     return S_OK;
 } catch (...) {
-    return winrt::to_hresult();
+    const HRESULT error = winrt::to_hresult();
+    craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+        L"ExplorerTAP", L"visual-tree-change-callback", ERROR_SUCCESS, error,
+        ::GetCurrentProcessId(),
+        L"IVisualTreeServiceCallback2::OnVisualTreeChange threw while processing a XAML tree mutation.");
+    return error;
 }
 
 HRESULT STDMETHODCALLTYPE VisualTreeWatcher::OnElementStateChanged(

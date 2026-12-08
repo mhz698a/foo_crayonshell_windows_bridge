@@ -4,6 +4,7 @@
 
 #include "constants.h"
 #include "taskbar_tap_protocol.h"
+#include "../shared/event_log.h"
 
 #include <Windows.h>
 #include <xamlOM.h>
@@ -109,10 +110,21 @@ bool connect_pipe(std::wstring_view name, HANDLE& pipe) noexcept {
 
 void pipe_loop(HANDLE pipe) noexcept {
     auto watcher = TapSite::get_watcher();
-    if (!watcher) return;
+    if (!watcher) {
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"resolve-visual-tree-watcher", ERROR_NOT_READY, E_FAIL,
+            ::GetCurrentProcessId(), L"XAML Diagnostics initialized without a live VisualTreeWatcher.");
+        return;
+    }
 
     const auto hello = make_frame(MessageType::Hello);
-    if (!write_all(pipe, &hello, sizeof(hello))) return;
+    if (!write_all(pipe, &hello, sizeof(hello))) {
+        const DWORD error = ::GetLastError();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"send-pipe-hello", error, HRESULT_FROM_WIN32(error),
+            ::GetCurrentProcessId(), L"Could not send the TAP HELLO frame to the Windows agent.");
+        return;
+    }
 
     for (;;) {
         FrameHeader frame{};
@@ -141,6 +153,9 @@ void pipe_loop(HANDLE pipe) noexcept {
             } else {
                 result.code = ResultCode::Failed;
                 result.win32_error = static_cast<DWORD>(hr);
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"ExplorerTAP", L"apply-taskbar-brush", ERROR_SUCCESS, hr,
+                    ::GetCurrentProcessId(), L"DispatcherQueue failed to apply the requested BackgroundFill brush.");
             }
             break;
         }
@@ -150,6 +165,11 @@ void pipe_loop(HANDLE pipe) noexcept {
             result.taskbar_count = count;
             result.code = SUCCEEDED(hr) ? ResultCode::Success : ResultCode::Failed;
             result.win32_error = FAILED(hr) ? static_cast<DWORD>(hr) : ERROR_SUCCESS;
+            if (FAILED(hr)) {
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"ExplorerTAP", L"restore-taskbar-brush", ERROR_SUCCESS, hr,
+                    ::GetCurrentProcessId(), L"Could not restore the original XAML BackgroundFill brush.");
+            }
             break;
         }
         case MessageType::Shutdown: {
@@ -158,6 +178,11 @@ void pipe_loop(HANDLE pipe) noexcept {
             result.taskbar_count = count;
             result.code = SUCCEEDED(hr) ? ResultCode::Success : ResultCode::Failed;
             result.win32_error = FAILED(hr) ? static_cast<DWORD>(hr) : ERROR_SUCCESS;
+            if (FAILED(hr)) {
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"ExplorerTAP", L"shutdown-restore-taskbar-brush", ERROR_SUCCESS, hr,
+                    ::GetCurrentProcessId(), L"Shutdown could not restore the original XAML brush.");
+            }
             (void)send_result(pipe, result);
             return;
         }
@@ -172,13 +197,19 @@ void pipe_loop(HANDLE pipe) noexcept {
 
     // The helper disappeared. Restore every captured brush on the XAML thread.
     std::uint32_t ignored = 0;
-    (void)watcher->restore(ignored);
+    const HRESULT restore_result = watcher->restore(ignored);
+    if (FAILED(restore_result)) {
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"pipe-disconnect-restore", ERROR_BROKEN_PIPE,
+            restore_result, ::GetCurrentProcessId(),
+            L"Private agent pipe closed; restoring the taskbar brush after disconnect failed.");
+    }
 }
 
 } // namespace
 
 HINSTANCE TapSite::s_module = nullptr;
-winrt::weak_ref<VisualTreeWatcher> TapSite::s_watcher;
+winrt::com_ptr<VisualTreeWatcher> TapSite::s_watcher;
 
 void TapSite::set_module(HINSTANCE module) noexcept {
     s_module = module;
@@ -190,23 +221,44 @@ winrt::com_ptr<VisualTreeWatcher> TapSite::get_watcher() noexcept {
 
 DWORD WINAPI TapSite::install(void*) noexcept {
     try {
-        if (!s_module) return ERROR_INVALID_HANDLE;
+        if (!s_module) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"install-check-module", ERROR_INVALID_HANDLE, E_HANDLE,
+                ::GetCurrentProcessId(), L"TAP installer was invoked without a module handle.");
+            return ERROR_INVALID_HANDLE;
+        }
 
         std::wstring token;
-        if (!parse_module_token(s_module, token)) return ERROR_INVALID_NAME;
+        if (!parse_module_token(s_module, token)) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"parse-session-module-name", ERROR_INVALID_NAME,
+                HRESULT_FROM_WIN32(ERROR_INVALID_NAME), ::GetCurrentProcessId(),
+                L"Injected TAP DLL name did not contain the expected 32-character session token.");
+            return ERROR_INVALID_NAME;
+        }
         const std::wstring pipe_name = std::wstring(kPipePrefix) + token;
 
         std::array<wchar_t, 32768> module_path{};
         const DWORD module_length = ::GetModuleFileNameW(
             s_module, module_path.data(), static_cast<DWORD>(module_path.size()));
         if (module_length == 0 || module_length >= module_path.size()) {
-            return ::GetLastError();
+            const DWORD error = ::GetLastError();
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"resolve-injected-module-path", error,
+                HRESULT_FROM_WIN32(error), ::GetCurrentProcessId(),
+                L"GetModuleFileNameW could not resolve the injected TAP DLL path.");
+            return error;
         }
 
         HMODULE xaml = ::LoadLibraryExW(
             L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!xaml) {
-            return ::GetLastError();
+            const DWORD error = ::GetLastError();
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"load-windows-ui-xaml", error,
+                HRESULT_FROM_WIN32(error), ::GetCurrentProcessId(),
+                L"Could not load Windows.UI.Xaml.dll from the System32 directory.");
+            return error;
         }
 
         const auto initialize = reinterpret_cast<InitXamlDiagnosticsFn>(
@@ -214,6 +266,10 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         if (!initialize) {
             const DWORD error = ::GetLastError();
             ::FreeLibrary(xaml);
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"resolve-xaml-diagnostics-export", error,
+                HRESULT_FROM_WIN32(error), ::GetCurrentProcessId(),
+                L"InitializeXamlDiagnosticsEx was not exported by Windows.UI.Xaml.dll.");
             return error;
         }
 
@@ -233,6 +289,10 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         ::FreeLibrary(xaml);
 
         if (FAILED(hr)) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"initialize-xaml-diagnostics", ERROR_SUCCESS, hr,
+                ::GetCurrentProcessId(),
+                L"InitializeXamlDiagnosticsEx failed after 60 attempts spaced 500 ms apart.");
             return static_cast<DWORD>(hr);
         }
 
@@ -242,24 +302,45 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         // thread retains a module reference until TapSite::install completes,
         // so a slow diagnostics call can never outlive the TAP image.
         auto watcher = get_watcher();
-        if (!watcher) return ERROR_NOT_READY;
+        if (!watcher) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"resolve-created-visual-tree-watcher", ERROR_NOT_READY, E_FAIL,
+                ::GetCurrentProcessId(),
+                L"XAML Diagnostics returned success but TapSite::SetSite did not retain a VisualTreeWatcher.");
+            return ERROR_NOT_READY;
+        }
 
         HANDLE advise_completed = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!advise_completed) return ::GetLastError();
+        if (!advise_completed) {
+            const DWORD error = ::GetLastError();
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"create-advise-completion-event", error,
+                HRESULT_FROM_WIN32(error), ::GetCurrentProcessId(),
+                L"Could not create the XAML diagnostics completion event.");
+            return error;
+        }
 
         HRESULT advise_result = E_FAIL;
-        std::thread advise_thread([watcher, advise_completed, &advise_result] {
-            advise_result = watcher->advise();
-            ::SetEvent(advise_completed);
-        });
+        std::thread advise_thread;
+        try {
+            advise_thread = std::thread([watcher, advise_completed, &advise_result] {
+                advise_result = watcher->advise();
+                ::SetEvent(advise_completed);
+            });
+        } catch (...) {
+            ::CloseHandle(advise_completed);
+            throw;
+        }
 
         const DWORD advise_wait = ::WaitForSingleObject(advise_completed, 35000);
         if (advise_wait != WAIT_OBJECT_0) {
             // Do not unload the DLL underneath a diagnostics call that has
             // exceeded its expected startup window. A slow call is preferable
             // to another Explorer access violation from executing unloaded code.
-            ::OutputDebugStringW(
-                L"CrayonShell Explorer TAP: AdviseVisualTreeChange exceeded 35 seconds; waiting for its worker before releasing the module.\n");
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Warning,
+                L"ExplorerTAP", L"advise-visual-tree-change-slow", ERROR_TIMEOUT,
+                HRESULT_FROM_WIN32(ERROR_TIMEOUT), ::GetCurrentProcessId(),
+                L"AdviseVisualTreeChange is still running after 35 seconds. The installer waits for completion so the TAP module cannot unload beneath the worker.");
             (void)::WaitForSingleObject(advise_completed, INFINITE);
         }
 
@@ -267,15 +348,31 @@ DWORD WINAPI TapSite::install(void*) noexcept {
         ::CloseHandle(advise_completed);
 
         if (FAILED(advise_result)) {
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"advise-visual-tree-change", ERROR_SUCCESS,
+                advise_result, ::GetCurrentProcessId(),
+                L"IVisualTreeService3::AdviseVisualTreeChange failed.");
             return static_cast<DWORD>(advise_result);
         }
 
         HANDLE pipe = INVALID_HANDLE_VALUE;
-        if (!connect_pipe(pipe_name, pipe)) return ::GetLastError();
+        if (!connect_pipe(pipe_name, pipe)) {
+            const DWORD error = ::GetLastError();
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"connect-private-agent-pipe", error,
+                HRESULT_FROM_WIN32(error), ::GetCurrentProcessId(),
+                L"Could not connect the Explorer TAP to its private session pipe.");
+            return error;
+        }
         pipe_loop(pipe);
         ::CloseHandle(pipe);
         return ERROR_SUCCESS;
     } catch (...) {
+        const HRESULT error = winrt::to_hresult();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"install-unhandled-exception", ERROR_UNHANDLED_EXCEPTION,
+            error, ::GetCurrentProcessId(),
+            L"An unexpected exception occurred in the TAP installer.");
         return ERROR_UNHANDLED_EXCEPTION;
     }
 }
