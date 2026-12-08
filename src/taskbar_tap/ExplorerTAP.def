@@ -1,0 +1,4 @@
+LIBRARY "CrayonShell.ExplorerTAP"
+EXPORTS
+    DllGetClassObject PRIVATE
+    CrayonShellTaskbarTintHookProc

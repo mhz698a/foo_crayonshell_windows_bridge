@@ -1,0 +1,152 @@
+#pragma once
+
+#include "../shared/agent_ipc_protocol.h"
+#include "../shared/color_value.h"
+
+#include <Windows.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace craybridge::windows {
+
+struct RegistryValue {
+    bool exists = false;
+    DWORD type = REG_NONE;
+    std::vector<std::uint8_t> data;
+};
+
+class IRegistryStore {
+public:
+    virtual ~IRegistryStore() = default;
+    virtual bool can_access(std::wstring_view key_path) noexcept = 0;
+    virtual bool read(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        RegistryValue& output,
+        DWORD& error_code) noexcept = 0;
+    virtual bool write(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        DWORD type,
+        const std::uint8_t* data,
+        std::size_t size,
+        DWORD& error_code) noexcept = 0;
+    virtual bool erase(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        DWORD& error_code) noexcept = 0;
+};
+
+struct RecoveryJournalEntry {
+    std::wstring key_path;
+    std::wstring value_name;
+    RegistryValue original;
+    RegistryValue expected;
+};
+
+struct RecoveryJournalData {
+    bool accent_active = false;
+    std::vector<RecoveryJournalEntry> accent_entries;
+};
+
+class IRecoveryJournalStore {
+public:
+    virtual ~IRecoveryJournalStore() = default;
+    virtual bool load(RecoveryJournalData& output, DWORD& error_code) noexcept = 0;
+    virtual bool save(const RecoveryJournalData& input, DWORD& error_code) noexcept = 0;
+    virtual bool clear(DWORD& error_code) noexcept = 0;
+};
+
+class WindowsRecoveryJournalStore final : public IRecoveryJournalStore {
+public:
+    explicit WindowsRecoveryJournalStore(std::filesystem::path file_path) noexcept;
+
+    bool load(RecoveryJournalData& output, DWORD& error_code) noexcept override;
+    bool save(const RecoveryJournalData& input, DWORD& error_code) noexcept override;
+    bool clear(DWORD& error_code) noexcept override;
+
+private:
+    [[nodiscard]] bool ensure_secure_directory(DWORD& error_code) noexcept;
+    std::filesystem::path file_path_;
+};
+
+[[nodiscard]] std::filesystem::path default_recovery_journal_path(
+    const std::filesystem::path& profile_root);
+
+class IWindowsSettingsNotifier {
+public:
+    virtual ~IWindowsSettingsNotifier() = default;
+    virtual bool notify(DWORD& error_code) noexcept = 0;
+    virtual bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept = 0;
+};
+
+struct WindowsVersionInfo {
+    DWORD major = 0;
+    DWORD minor = 0;
+    DWORD build = 0;
+    BYTE product_type = 0;
+    WORD native_architecture = PROCESSOR_ARCHITECTURE_AMD64;
+};
+
+class WindowsRegistryStore final : public IRegistryStore {
+public:
+    bool can_access(std::wstring_view key_path) noexcept override;
+    bool read(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        RegistryValue& output,
+        DWORD& error_code) noexcept override;
+    bool write(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        DWORD type,
+        const std::uint8_t* data,
+        std::size_t size,
+        DWORD& error_code) noexcept override;
+    bool erase(
+        std::wstring_view key_path,
+        std::wstring_view value_name,
+        DWORD& error_code) noexcept override;
+};
+
+class WindowsSettingsNotifier final : public IWindowsSettingsNotifier {
+public:
+    bool notify(DWORD& error_code) noexcept override;
+    bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept override;
+};
+
+[[nodiscard]] WindowsVersionInfo detect_windows_version() noexcept;
+
+class WindowsAccentEngine final {
+public:
+    WindowsAccentEngine(
+        IRegistryStore& registry,
+        IWindowsSettingsNotifier& notifier,
+        IRecoveryJournalStore& journal,
+        WindowsVersionInfo version) noexcept;
+
+    // Must run before the helper accepts commands. A failed recovery leaves
+    // Accent Color disabled until the journal can be recovered safely.
+    [[nodiscard]] bool recover_pending(DWORD& error_code) noexcept;
+    [[nodiscard]] ipc::AccentCapabilitiesPayload capabilities() noexcept;
+    [[nodiscard]] ipc::AccentResultPayload apply(RgbColor color) noexcept;
+    [[nodiscard]] ipc::AccentResultPayload restore() noexcept;
+
+private:
+    [[nodiscard]] bool restore_journal(
+        DWORD& error_code, bool& ownership_conflict, bool& changed) noexcept;
+    [[nodiscard]] bool validate_journal(
+        const RecoveryJournalData& data) const noexcept;
+
+    IRegistryStore& registry_;
+    IWindowsSettingsNotifier& notifier_;
+    IRecoveryJournalStore& journal_;
+    WindowsVersionInfo version_;
+    bool recovery_ready_ = false;
+};
+
+} // namespace craybridge::windows
