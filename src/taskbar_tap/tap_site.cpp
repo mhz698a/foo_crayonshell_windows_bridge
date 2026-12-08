@@ -209,6 +209,7 @@ void pipe_loop(HANDLE pipe) noexcept {
 } // namespace
 
 HINSTANCE TapSite::s_module = nullptr;
+std::mutex TapSite::s_watcher_mutex;
 winrt::com_ptr<VisualTreeWatcher> TapSite::s_watcher;
 
 void TapSite::set_module(HINSTANCE module) noexcept {
@@ -216,6 +217,7 @@ void TapSite::set_module(HINSTANCE module) noexcept {
 }
 
 winrt::com_ptr<VisualTreeWatcher> TapSite::get_watcher() noexcept {
+    std::lock_guard<std::mutex> lock(s_watcher_mutex);
     return s_watcher;
 }
 
@@ -379,6 +381,7 @@ DWORD WINAPI TapSite::install(void*) noexcept {
 
 HRESULT STDMETHODCALLTYPE TapSite::SetSite(IUnknown* site) {
     try {
+        std::lock_guard<std::mutex> lock(s_watcher_mutex);
         if (s_watcher) return E_UNEXPECTED;
         m_site.copy_from(site);
         if (m_site) {
@@ -386,7 +389,12 @@ HRESULT STDMETHODCALLTYPE TapSite::SetSite(IUnknown* site) {
         }
         return S_OK;
     } catch (...) {
-        return winrt::to_hresult();
+        const HRESULT error = winrt::to_hresult();
+        craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+            L"ExplorerTAP", L"set-xaml-diagnostics-site", ERROR_SUCCESS, error,
+            ::GetCurrentProcessId(),
+            L"IObjectWithSite::SetSite could not create or retain the VisualTreeWatcher.");
+        return error;
     }
 }
 
