@@ -66,6 +66,10 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
 
+      - name: Build Event Viewer message resource
+        shell: pwsh
+        run: .\scripts\build-event-messages.ps1 -OutputPath .\bin\agent\Release_x64\CrayonShell.WindowsEvents.dll
+
       - name: Build Win32 component
         shell: pwsh
         run: |

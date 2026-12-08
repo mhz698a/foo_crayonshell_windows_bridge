@@ -46,7 +46,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Comctl32.lib;Ole32.lib;OleAut32.lib;RuntimeObject.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Comctl32.lib;Ole32.lib;OleAut32.lib;RuntimeObject.lib;User32.lib;Advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -71,6 +71,7 @@
     <ClInclude Include="taskbar_tint_controller.h" />
     <ClInclude Include="visual_tree_watcher.h" />
     <ClInclude Include="tap_site.h" />
+    <ClInclude Include="..\..\src\shared\event_log.h" />
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
