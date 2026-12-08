@@ -19,7 +19,7 @@ private:
     HRESULT STDMETHODCALLTYPE GetSite(REFIID iid, void** site) noexcept override;
 
     static HINSTANCE s_module;
-    static winrt::weak_ref<VisualTreeWatcher> s_watcher;
+    static winrt::com_ptr<VisualTreeWatcher> s_watcher;
     winrt::com_ptr<IUnknown> m_site;
 };
 

@@ -185,11 +185,7 @@ void TapSite::set_module(HINSTANCE module) noexcept {
 }
 
 winrt::com_ptr<VisualTreeWatcher> TapSite::get_watcher() noexcept {
-    try {
-        return s_watcher.get();
-    } catch (...) {
-        return nullptr;
-    }
+    return s_watcher;
 }
 
 DWORD WINAPI TapSite::install(void*) noexcept {
@@ -286,7 +282,7 @@ DWORD WINAPI TapSite::install(void*) noexcept {
 
 HRESULT STDMETHODCALLTYPE TapSite::SetSite(IUnknown* site) {
     try {
-        if (s_watcher.get()) return E_UNEXPECTED;
+        if (s_watcher) return E_UNEXPECTED;
         m_site.copy_from(site);
         if (m_site) {
             s_watcher = winrt::make_self<VisualTreeWatcher>(m_site);

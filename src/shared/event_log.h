@@ -24,7 +24,7 @@ inline void report(Level level, std::wstring_view subsystem, std::wstring_view o
     DWORD win32_error, HRESULT hresult, DWORD explorer_pid, std::wstring_view details) noexcept {
     HANDLE source = ::RegisterEventSourceW(nullptr, kSourceName);
     if (!source) {
-        ::OutputDebugStringW(L"CrayonShell Windows Bridge: RegisterEventSourceW failed.\\n");
+        ::OutputDebugStringW(L"CrayonShell Windows Bridge: RegisterEventSourceW failed.\n");
         return;
     }
     try {
@@ -47,7 +47,7 @@ inline void report(Level level, std::wstring_view subsystem, std::wstring_view o
                 nullptr, win32_error, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
                 system_buffer.data(), static_cast<DWORD>(system_buffer.size()), nullptr);
             std::wstring system_text(system_buffer.data());
-            while (!system_text.empty() && (system_text.back() == L'\\r' || system_text.back() == L'\\n' || system_text.back() == L' ')) system_text.pop_back();
+            while (!system_text.empty() && (system_text.back() == L'\r' || system_text.back() == L'\n' || system_text.back() == L' ')) system_text.pop_back();
             if (length != 0 && !system_text.empty()) {
                 _snwprintf_s(win32_text.data(), win32_text.size(), _TRUNCATE, L"%lu (0x%08lX): %s", win32_error, win32_error, system_text.c_str());
             } else {
@@ -64,10 +64,10 @@ inline void report(Level level, std::wstring_view subsystem, std::wstring_view o
         else if (level == Level::Information) { message_id = kInformationMessageId; event_type = EVENTLOG_INFORMATION_TYPE; }
         if (!::ReportEventW(source, event_type, 0, message_id, nullptr,
             static_cast<WORD>(_countof(insertion_strings)), 0, insertion_strings, nullptr)) {
-            ::OutputDebugStringW(L"CrayonShell Windows Bridge: ReportEventW failed.\\n");
+            ::OutputDebugStringW(L"CrayonShell Windows Bridge: ReportEventW failed.\n");
         }
     } catch (...) {
-        ::OutputDebugStringW(L"CrayonShell Windows Bridge: Event Log formatting failed.\\n");
+        ::OutputDebugStringW(L"CrayonShell Windows Bridge: Event Log formatting failed.\n");
     }
     (void)::DeregisterEventSource(source);
 }
