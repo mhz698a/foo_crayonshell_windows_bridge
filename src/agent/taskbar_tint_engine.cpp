@@ -480,26 +480,63 @@ bool TaskbarTintEngine::connect_to_explorer(
     const ExplorerTarget& target,
     std::uint32_t expected_job_id,
     unsigned long& error_code) noexcept {
+    const auto operation_started = std::chrono::steady_clock::now();
+    auto stage_started = operation_started;
+    std::wstring_view stage = L"generate-session-token";
+    const auto enter_stage = [&](std::wstring_view next) noexcept {
+        stage = next;
+        stage_started = std::chrono::steady_clock::now();
+    };
+    const auto report_failure = [&]() noexcept {
+        try {
+            const auto now = std::chrono::steady_clock::now();
+            const auto stage_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - stage_started).count();
+            const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - operation_started).count();
+            const std::wstring details = L"stage=" + std::wstring(stage)
+                + L"; stageDurationMs=" + std::to_wstring(stage_ms)
+                + L"; totalDurationMs=" + std::to_wstring(total_ms)
+                + L"; connectTimeoutMs=" + std::to_wstring(kConnectTimeoutMs)
+                + L"; explorerThreadId=" + std::to_wstring(target.thread_id);
+            craybridge::windows::event_log::report(
+                error_code == ERROR_CANCELLED
+                    ? craybridge::windows::event_log::Level::Information
+                    : craybridge::windows::event_log::Level::Error,
+                L"TaskbarTintEngine", L"connect-explorer-session",
+                error_code,
+                error_code == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(error_code),
+                target.process_id, details);
+        } catch (...) {
+            ::OutputDebugStringW(L"CrayonShell Windows Bridge: Explorer connection diagnostic formatting failed.\n");
+        }
+        return false;
+    };
+
     try {
     std::wstring token;
-    if (!random_token(token, error_code)) return false;
+    enter_stage(L"generate-session-token");
+    if (!random_token(token, error_code)) return report_failure();
 
     std::filesystem::path local_app_data;
+    enter_stage(L"resolve-local-app-data");
     if (!get_local_app_data(local_app_data)) {
         error_code = ERROR_PATH_NOT_FOUND;
-        return false;
+        return report_failure();
     }
+    enter_stage(L"create-private-session-directory");
     const auto session_directory = local_app_data
         / L"CrayonShell" / L"WindowsBridge" / L"TaskbarTint" / token;
     try {
         std::filesystem::create_directories(session_directory);
     } catch (...) {
         error_code = ERROR_ACCESS_DENIED;
-        return false;
+        return report_failure();
     }
     // Keep the copied TAP payload inside a user/SYSTEM-only private session directory.
+    enter_stage(L"secure-private-session-directory");
     PSECURITY_DESCRIPTOR directory_descriptor = nullptr;
-    if (!current_user_pipe_security(directory_descriptor, error_code)) return false;
+    if (!current_user_pipe_security(directory_descriptor, error_code)) return report_failure();
     const BOOL secured = ::SetFileSecurityW(session_directory.c_str(),
         DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
         directory_descriptor);
@@ -507,7 +544,7 @@ bool TaskbarTintEngine::connect_to_explorer(
     ::LocalFree(directory_descriptor);
     if (!secured) {
         error_code = security_error;
-        return false;
+        return report_failure();
     }
 
     const DWORD directory_attributes = ::GetFileAttributesW(session_directory.c_str());
@@ -515,18 +552,20 @@ bool TaskbarTintEngine::connect_to_explorer(
         || !(directory_attributes & FILE_ATTRIBUTE_DIRECTORY)
         || (directory_attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
         error_code = ERROR_ACCESS_DENIED;
-        return false;
+        return report_failure();
     }
 
+    enter_stage(L"copy-explorer-tap-payload");
     injected_dll_path_ = session_directory
         / (std::wstring(taskbar_tap::kDllPrefix) + token + L".dll");
     if (!::CopyFileW(tap_dll_path_.c_str(), injected_dll_path_.c_str(), FALSE)) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
 
+    enter_stage(L"create-explorer-tap-pipe");
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!current_user_pipe_security(descriptor, error_code)) return false;
+    if (!current_user_pipe_security(descriptor, error_code)) return report_failure();
 
     SECURITY_ATTRIBUTES attributes{};
     attributes.nLength = sizeof(attributes);
@@ -542,38 +581,42 @@ bool TaskbarTintEngine::connect_to_explorer(
     ::LocalFree(descriptor);
     if (pipe_ == INVALID_HANDLE_VALUE) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
 
+    enter_stage(L"load-explorer-tap-module");
     tap_module_ = ::LoadLibraryExW(
         injected_dll_path_.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
             | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!tap_module_) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
+    enter_stage(L"resolve-explorer-tap-hook");
     using HookProc = LRESULT(CALLBACK*)(int, WPARAM, LPARAM);
     auto hook_proc = reinterpret_cast<HookProc>(
         ::GetProcAddress(tap_module_, "CrayonShellTaskbarTintHookProc"));
     if (!hook_proc) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
 
+    enter_stage(L"install-explorer-thread-hook");
     hook_ = ::SetWindowsHookExW(
         WH_CALLWNDPROC, hook_proc, tap_module_, target.thread_id);
     if (!hook_) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
 
     (void)::SendNotifyMessageW(target.taskbar, WM_NULL, 0, 0);
 
+    enter_stage(L"wait-for-explorer-tap-named-pipe");
     OVERLAPPED connect{};
     connect.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!connect.hEvent) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
 
     BOOL connected = ::ConnectNamedPipe(pipe_, &connect);
@@ -620,27 +663,29 @@ bool TaskbarTintEngine::connect_to_explorer(
     }
     ::CloseHandle(connect.hEvent);
 
-    if (!connected) return false;
+    if (!connected) return report_failure();
 
+    enter_stage(L"validate-explorer-tap-client");
     ULONG client_pid = 0;
     if (!::GetNamedPipeClientProcessId(pipe_, &client_pid)
         || client_pid != target.process_id) {
         error_code = ERROR_ACCESS_DENIED;
-        return false;
+        return report_failure();
     }
     std::wstring client_image;
     if (!process_image_path(client_pid, client_image)
         || !is_system_explorer_path(client_image)) {
         error_code = ERROR_ACCESS_DENIED;
-        return false;
+        return report_failure();
     }
 
+    enter_stage(L"read-explorer-tap-hello");
     taskbar_tap::FrameHeader hello{};
     if (!read_all(pipe_, &hello, sizeof(hello), error_code)
         || !taskbar_tap::valid_frame(hello)
         || hello.type != taskbar_tap::MessageType::Hello) {
         error_code = ERROR_INVALID_DATA;
-        return false;
+        return report_failure();
     }
 
     // XAML Diagnostics holds the injected module for the lifetime of Explorer.
@@ -653,19 +698,20 @@ bool TaskbarTintEngine::connect_to_explorer(
         tap_module_ = nullptr;
     }
 
+    enter_stage(L"open-explorer-process");
     explorer_process_ = ::OpenProcess(
         PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
         FALSE, target.process_id);
     if (!explorer_process_) {
         error_code = ::GetLastError();
-        return false;
+        return report_failure();
     }
     connected_explorer_pid_ = target.process_id;
     error_code = ERROR_SUCCESS;
     return true;
     } catch (...) {
         error_code = ERROR_NOT_ENOUGH_MEMORY;
-        return false;
+        return report_failure();
     }
 }
 
@@ -859,10 +905,13 @@ void TaskbarTintEngine::worker_loop() noexcept {
             if (pipe_ != INVALID_HANDLE_VALUE) disconnect_explorer(true);
             publish_state(ipc::TaskbarTintState::Injecting);
             if (!connect_to_explorer(target, job_id, error)) {
-                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                craybridge::windows::event_log::report(
+                    error == ERROR_CANCELLED
+                        ? craybridge::windows::event_log::Level::Information
+                        : craybridge::windows::event_log::Level::Error,
                     L"TaskbarTintEngine", L"connect-explorer-session", error,
-                    HRESULT_FROM_WIN32(error), target.process_id,
-                    L"Explorer XAML Diagnostics session setup failed. See adjacent ExplorerTAP events for in-process initialization details.");
+                    error == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(error), target.process_id,
+                    L"Explorer XAML Diagnostics session setup failed. See stage-specific TaskbarTintEngine and ExplorerTAP events for timing details.");
                 disconnect_explorer(false);
                 failed_explorer_pid_ = target.process_id;
                 failed_job_id_ = job_id;

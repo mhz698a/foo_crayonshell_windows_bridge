@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <string_view>
 
 namespace craybridge::taskbar_tap {
 
@@ -63,6 +64,7 @@ private:
     };
 
     [[nodiscard]] HRESULT dispatch(
+        std::wstring_view operation,
         std::function<HRESULT(std::uint32_t&)> action,
         std::uint32_t& taskbar_count) noexcept;
     void on_fill_changed(

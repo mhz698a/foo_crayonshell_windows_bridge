@@ -9,12 +9,15 @@
 
 #include <Windows.h>
 #include <bcrypt.h>
+#include "../shared/event_log.h"
 #include <sddl.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace craybridge::windows {
@@ -25,6 +28,22 @@ constexpr DWORD kPipeConnectTimeoutMs = 15000;
 constexpr DWORD kPipeIoTimeoutMs = 4000;
 constexpr DWORD kAgentShutdownTimeoutMs = 5000;
 constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
+
+const wchar_t* ipc_operation_name(ipc::MessageType type) noexcept {
+    switch (type) {
+    case ipc::MessageType::Ping: return L"ping";
+    case ipc::MessageType::QueryAccentCapabilities: return L"accent.capabilities";
+    case ipc::MessageType::ApplyAccent: return L"accent.apply";
+    case ipc::MessageType::RestoreAccent: return L"accent.restore";
+    case ipc::MessageType::QueryTaskbarCapabilities: return L"taskbar.capabilities";
+    case ipc::MessageType::SetTaskbarTint: return L"taskbar.apply";
+    case ipc::MessageType::RestoreTaskbarTint: return L"taskbar.restore";
+    case ipc::MessageType::QueryTaskbarStatus: return L"taskbar.status";
+    case ipc::MessageType::Shutdown: return L"shutdown";
+    default: return L"unknown";
+    }
+}
+
 
 bool current_user_security_descriptor(
     PSECURITY_DESCRIPTOR& output,
@@ -431,19 +450,47 @@ bool AgentProcess::exchange_locked(
         return false;
     }
 
-    if (!send_frame(pipe_, request_type, request_payload, request_size, error_code)) {
+    const auto started_at = std::chrono::steady_clock::now();
+    const auto report_failure = [&](std::wstring_view phase) noexcept {
+        try {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started_at).count();
+            const std::wstring details = L"ipcOperation="
+                + std::wstring(ipc_operation_name(request_type))
+                + L"; phase=" + std::wstring(phase)
+                + L"; durationMs=" + std::to_wstring(elapsed)
+                + L"; expectedResponse=" + std::to_wstring(
+                    static_cast<unsigned int>(expected_response_type))
+                + L"; agentPid=" + std::to_wstring(process_id_);
+            craybridge::windows::event_log::report(
+                error_code == ERROR_CANCELLED
+                    ? craybridge::windows::event_log::Level::Information
+                    : craybridge::windows::event_log::Level::Error,
+                L"AgentProcess", ipc_operation_name(request_type),
+                error_code,
+                error_code == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(error_code),
+                process_id_, details);
+        } catch (...) {
+            ::OutputDebugStringW(L"CrayonShell Windows Bridge: agent IPC diagnostic formatting failed.\n");
+        }
         return false;
+    };
+
+    if (!send_frame(pipe_, request_type, request_payload, request_size, error_code)) {
+        return report_failure(L"write-request");
     }
 
     ipc::FrameHeader response{};
-    if (!receive_frame(pipe_, response, error_code)) return false;
+    if (!receive_frame(pipe_, response, error_code)) {
+        return report_failure(L"read-response-header");
+    }
     if (response.type != expected_response_type || response.payload_size != response_size) {
         error_code = ERROR_INVALID_DATA;
-        return false;
+        return report_failure(L"validate-response-header");
     }
     if (response_size != 0
         && !read_all(pipe_, response_payload, response_size, error_code)) {
-        return false;
+        return report_failure(L"read-response-payload");
     }
 
     error_code = ERROR_SUCCESS;

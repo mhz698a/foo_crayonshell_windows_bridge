@@ -4,6 +4,7 @@
 #include "../shared/event_log.h"
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <utility>
 
@@ -52,6 +53,7 @@ winrt::Windows::UI::Color TaskbarTintController::make_color(
 }
 
 HRESULT TaskbarTintController::dispatch(
+    std::wstring_view operation,
     std::function<HRESULT(std::uint32_t&)> action,
     std::uint32_t& taskbar_count) noexcept {
     taskbar_count = 0;
@@ -110,20 +112,43 @@ HRESULT TaskbarTintController::dispatch(
         return E_OUTOFMEMORY;
     }
 
-    const DWORD wait = ::WaitForSingleObject(result->completed, 2500);
+    const auto wait_started = std::chrono::steady_clock::now();
+    constexpr DWORD kDispatcherWaitTimeoutMs = 2500;
+    const DWORD wait = ::WaitForSingleObject(result->completed, kDispatcherWaitTimeoutMs);
     if (wait != WAIT_OBJECT_0) {
+        const DWORD wait_error = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - wait_started).count();
         if (wait == WAIT_TIMEOUT) {
             // The dispatcher may still own the queued closure. Mark it
             // cancelled so it cannot execute a stale operation after this
             // request has already timed out.
             result->cancelled.store(true, std::memory_order_release);
-            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
-                L"ExplorerTAP", L"wait-for-taskbar-dispatcher", ERROR_TIMEOUT,
-                HRESULT_FROM_WIN32(ERROR_TIMEOUT), ::GetCurrentProcessId(),
-                L"Taskbar XAML dispatcher did not complete an operation within 2500 ms; queued work was marked cancelled.");
+            try {
+                const std::wstring details = L"operation=" + std::wstring(operation)
+                    + L"; waitDurationMs=" + std::to_wstring(elapsed_ms)
+                    + L"; waitTimeoutMs=" + std::to_wstring(kDispatcherWaitTimeoutMs)
+                    + L"; queuedWorkCancelled=true";
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                    L"ExplorerTAP", L"wait-for-taskbar-dispatcher", ERROR_TIMEOUT,
+                    HRESULT_FROM_WIN32(ERROR_TIMEOUT), ::GetCurrentProcessId(), details);
+            } catch (...) {
+                ::OutputDebugStringW(L"CrayonShell ExplorerTAP: dispatcher timeout logging failed.\n");
+            }
             return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         }
-        return HRESULT_FROM_WIN32(::GetLastError());
+        try {
+            const std::wstring details = L"operation=" + std::wstring(operation)
+                + L"; waitResult=" + std::to_wstring(wait)
+                + L"; win32Error=" + std::to_wstring(wait_error)
+                + L"; waitDurationMs=" + std::to_wstring(elapsed_ms);
+            craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Error,
+                L"ExplorerTAP", L"wait-for-taskbar-dispatcher", wait_error,
+                HRESULT_FROM_WIN32(wait_error), ::GetCurrentProcessId(), details);
+        } catch (...) {
+            ::OutputDebugStringW(L"CrayonShell ExplorerTAP: dispatcher wait logging failed.\n");
+        }
+        return HRESULT_FROM_WIN32(wait_error);
     }
     taskbar_count = result->count;
     return result->status;
@@ -224,7 +249,7 @@ HRESULT TaskbarTintController::apply(
     std::uint32_t rgb, std::uint8_t alpha,
     std::uint32_t& taskbar_count) noexcept {
     if ((rgb & 0xff000000u) != 0) return E_INVALIDARG;
-    return dispatch([this, rgb, alpha](std::uint32_t& count) -> HRESULT {
+    return dispatch(L"apply", [this, rgb, alpha](std::uint32_t& count) -> HRESULT {
         requested_rgb_ = rgb;
         requested_alpha_ = alpha;
         has_requested_color_ = true;
@@ -239,7 +264,7 @@ HRESULT TaskbarTintController::apply(
 }
 
 HRESULT TaskbarTintController::restore(std::uint32_t& taskbar_count) noexcept {
-    return dispatch([this](std::uint32_t& count) -> HRESULT {
+    return dispatch(L"restore", [this](std::uint32_t& count) -> HRESULT {
         has_requested_color_ = false;
         for (auto& [handle, entry] : taskbars_) {
             if (entry.background && entry.original_fill_captured) {

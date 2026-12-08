@@ -12,11 +12,14 @@
 #include <Windows.h>
 #include <bcrypt.h>
 
+#include "../shared/event_log.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
 #include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -39,6 +42,33 @@ constexpr DWORD kSocketTimeoutMs = 2500;
 constexpr DWORD kListenerPollMs = 100;
 constexpr char kProductionOrigin[] = "https://foo-ui-webview2.local";
 constexpr char kDevelopmentOrigin[] = "http://localhost:5173";
+constexpr std::uint64_t kSlowHandlerLogThresholdMs = 1000;
+
+unsigned long response_win32_error(std::string_view body) noexcept {
+    constexpr std::string_view key = "\"win32Error\":";
+    const auto position = body.find(key);
+    if (position == std::string_view::npos) return ERROR_SUCCESS;
+    const char* first = body.data() + position + key.size();
+    const char* last = body.data() + body.size();
+    while (first < last && (*first == ' ' || *first == '\t')) ++first;
+    unsigned long value = 0;
+    const auto parsed = std::from_chars(first, last, value);
+    return parsed.ec == std::errc{} ? value : ERROR_SUCCESS;
+}
+
+bool response_reports_taskbar_failure(std::string_view body) noexcept {
+    return body.find("\"state\":\"error\"") != std::string_view::npos
+        || body.find("\"state\":\"unsupported\"") != std::string_view::npos
+        || body.find("\"state\":\"external-conflict\"") != std::string_view::npos
+        || body.find("\"state\":\"explorer-unavailable\"") != std::string_view::npos;
+}
+
+std::wstring widen_ascii(std::string_view value) {
+    std::wstring result;
+    result.reserve(value.size());
+    for (const unsigned char ch : value) result.push_back(static_cast<wchar_t>(ch));
+    return result;
+}
 
 struct ParsedRequest {
     Request request;
@@ -693,10 +723,40 @@ struct HttpService::Impl {
         }
 
         Response response{};
+        const auto handler_started = std::chrono::steady_clock::now();
         try {
             response = handler(parsed.request);
         } catch (...) {
             response = error_response(500, "INTERNAL_ERROR", "The Windows bridge request handler failed.");
+        }
+        const auto handler_elapsed = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - handler_started).count());
+        const auto win32_error = response_win32_error(response.body);
+        const bool taskbar_failure = response_reports_taskbar_failure(response.body);
+        if (response.status_code >= 500 || win32_error != ERROR_SUCCESS
+            || taskbar_failure || handler_elapsed >= kSlowHandlerLogThresholdMs) {
+            try {
+                const auto method = widen_ascii(parsed.request.method);
+                const auto endpoint = widen_ascii(parsed.request.target);
+                const std::wstring operation = method + L" " + endpoint;
+                std::wstring details = L"httpStatus=" + std::to_wstring(response.status_code)
+                    + L"; handlerDurationMs=" + std::to_wstring(handler_elapsed);
+                if (win32_error != ERROR_SUCCESS) {
+                    details += L"; win32Error=" + std::to_wstring(win32_error);
+                }
+                if (taskbar_failure) details += L"; taskbarState=failed-or-unsupported";
+                craybridge::windows::event_log::report(
+                    response.status_code >= 500 || win32_error != ERROR_SUCCESS
+                        ? craybridge::windows::event_log::Level::Error
+                        : craybridge::windows::event_log::Level::Warning,
+                    L"HttpService", operation,
+                    win32_error,
+                    win32_error == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(win32_error),
+                    0, details);
+            } catch (...) {
+                ::OutputDebugStringW(L"CrayonShell Windows Bridge: HTTP request diagnostic formatting failed.\n");
+            }
         }
         (void)send_response(client, response, parsed.origin, false);
     }
