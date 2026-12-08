@@ -41,7 +41,7 @@ The workflow stages a pinned foobar2000 SDK revision under `vendor/`. SDK files 
 6. Build and run the native test project for Win32 and x64.
 7. Run `scripts/package-component.ps1 -Configuration Release`.
 
-The package and SHA-256 checksum are written to `dist/`.
+The package and SHA-256 checksum are written to `dist/`. The package includes an Event Viewer message resource and an optional registration script. Run `tools/register-event-source.ps1` as Administrator once to register the stable `CrayonShell.WindowsBridge` source in Windows Logs > Application. Run it with `-Unregister` to remove the source. The script installs the message table under ProgramData with read access for Event Viewer and write access restricted to Administrators and SYSTEM.
 
 ## Current implementation status
 
@@ -49,6 +49,7 @@ The package and SHA-256 checksum are written to `dist/`.
 - [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
 - [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.
 - [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
+- [ ] Stage 1 TAP lifetime hardening and Event Viewer diagnostics; installer now joins the XAML diagnostics worker before the TAP module reference is released.
 - [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests. Its initial in-memory snapshot was replaced by Stage 5 durable recovery.
 - [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
 - [x] Stage 4 implementation: pinned TranslucentTB 2026.4 XAML TAP-derived taskbar background observer, per-session Explorer injection and isolated pipe, solid color + alpha, original Brush capture/restore, Explorer restart supervision, external TranslucentTB conflict detection, capabilities/status HTTP and IPC, and no changes to Start/border/classic taskbar.

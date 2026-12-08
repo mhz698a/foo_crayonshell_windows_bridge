@@ -8,6 +8,7 @@
 #endif
 #include <Windows.h>
 #include <array>
+#include <stdio.h>
 #include <string>
 #include <string_view>
 
