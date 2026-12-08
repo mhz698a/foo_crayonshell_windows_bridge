@@ -922,6 +922,10 @@ void TaskbarTintEngine::worker_loop() noexcept {
             } else if (std::chrono::steady_clock::now() - taskbar_wait_started
                        > std::chrono::milliseconds(kTaskbarDiscoveryTimeoutMs)) {
                 const DWORD unsupported_pid = target.process_id;
+                craybridge::windows::event_log::report(craybridge::windows::event_log::Level::Warning,
+                    L"TaskbarTintEngine", L"discover-taskbar-background-fill", ERROR_TIMEOUT,
+                    HRESULT_FROM_WIN32(ERROR_TIMEOUT), unsupported_pid,
+                    L"Explorer TAP did not report Taskbar.TaskbarFrame/BackgroundFill within 30 seconds. This Explorer PID and request will be cached as unsupported to prevent repeated injection.");
                 disconnect_explorer(true);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
