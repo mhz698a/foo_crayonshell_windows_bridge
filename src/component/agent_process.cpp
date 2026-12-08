@@ -25,7 +25,7 @@ namespace {
 
 // The helper must recover the durable journal before it sends HELLO.
 constexpr DWORD kPipeConnectTimeoutMs = 15000;
-constexpr DWORD kPipeIoTimeoutMs = 4000;
+constexpr DWORD kPipeIoTimeoutMs = 10000;
 constexpr DWORD kAgentShutdownTimeoutMs = 5000;
 constexpr wchar_t kPipePrefix[] = L"\\\\.\\pipe\\CrayonShellWindowsBridge_";
 
@@ -473,6 +473,12 @@ bool AgentProcess::exchange_locked(
         } catch (...) {
             ::OutputDebugStringW(L"CrayonShell Windows Bridge: agent IPC diagnostic formatting failed.\n");
         }
+        // A timeout or invalid response leaves the byte stream at an unknown
+        // frame boundary. Never reuse it for Ping/Shutdown; close it and
+        // terminate the helper without sending another IPC frame.
+        if (request_type != ipc::MessageType::Shutdown) {
+            stop_locked(false);
+        }
         return false;
     };
 
@@ -595,12 +601,12 @@ bool AgentProcess::query_taskbar_status(
         ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
 }
 
-void AgentProcess::stop_locked() noexcept {
+void AgentProcess::stop_locked(bool graceful) noexcept {
     if (pipe_ != INVALID_HANDLE_VALUE) {
-        // The helper owns a single orderly shutdown-and-restore operation.
-        unsigned long ignored = ERROR_SUCCESS;
-        if (process_ != nullptr
+        // Only send Shutdown when the stream is known to be synchronized.
+        if (graceful && process_ != nullptr
             && ::WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
+            unsigned long ignored = ERROR_SUCCESS;
             (void)exchange_locked(
                 ipc::MessageType::Shutdown, nullptr, 0,
                 ipc::MessageType::Acknowledgement, nullptr, 0, ignored);
@@ -612,7 +618,8 @@ void AgentProcess::stop_locked() noexcept {
     }
 
     if (process_ != nullptr) {
-        const DWORD wait = ::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);
+        const DWORD wait = ::WaitForSingleObject(
+            process_, graceful ? kAgentShutdownTimeoutMs : 250u);
         if (wait == WAIT_TIMEOUT) {
             ::TerminateProcess(process_, ERROR_PROCESS_ABORTED);
             (void)::WaitForSingleObject(process_, kAgentShutdownTimeoutMs);

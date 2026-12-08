@@ -62,14 +62,16 @@ struct AllowedTarget {
 };
 
 constexpr std::size_t kLegacyTargetCount = 6;
-constexpr std::array<AllowedTarget, 7> kAllowedTargets{{
+constexpr std::size_t kPreviousTargetCount = 7;
+constexpr std::array<AllowedTarget, 8> kAllowedTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentColorMenu"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
     {L"Control Panel\\Desktop", L"AutoColorization"},
-    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"}
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"}
 }};
 
 bool allowed_target(const RecoveryJournalEntry& entry) noexcept {
@@ -142,7 +144,9 @@ bool serialize(
     DWORD& error_code) noexcept {
     const auto entry_count = input.accent_entries.size();
     if (!input.accent_active
-        || (entry_count != kLegacyTargetCount && entry_count != kAllowedTargets.size())) {
+        || (entry_count != kLegacyTargetCount
+            && entry_count != kPreviousTargetCount
+            && entry_count != kAllowedTargets.size())) {
         error_code = ERROR_INVALID_DATA;
         return false;
     }
@@ -157,9 +161,18 @@ bool serialize(
                 || entry.value_name.size() > 128
                 || !valid_value(entry.original)
                 || !valid_value(entry.expected)
-                || !entry.expected.exists
-                || entry.expected.type != REG_DWORD
-                || entry.expected.data.size() != sizeof(std::uint32_t)) {
+                || !entry.expected.exists) {
+                error_code = ERROR_INVALID_DATA;
+                return false;
+            }
+            const bool palette_entry = entry.key_path
+                    == L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"
+                && entry.value_name == L"AccentPalette";
+            const bool expected_valid = palette_entry
+                ? entry.expected.type == REG_BINARY && entry.expected.data.size() == 32
+                : entry.expected.type == REG_DWORD
+                    && entry.expected.data.size() == sizeof(std::uint32_t);
+            if (!expected_valid) {
                 error_code = ERROR_INVALID_DATA;
                 return false;
             }
@@ -237,6 +250,7 @@ bool deserialize(
         || header.header_size != sizeof(JournalDiskHeader)
         || header.flags != 1u
         || (header.entry_count != kLegacyTargetCount
+            && header.entry_count != kPreviousTargetCount
             && header.entry_count != kAllowedTargets.size())
         || header.payload_size != input.size() - sizeof(JournalDiskHeader)) {
         error_code = ERROR_INVALID_DATA;
@@ -261,8 +275,7 @@ bool deserialize(
                 || disk.original_exists > 1 || disk.expected_exists != 1
                 || disk.reserved != 0
                 || disk.original_size > kMaximumRegistryValueBytes
-                || disk.expected_size != sizeof(std::uint32_t)
-                || disk.expected_type != REG_DWORD) {
+                || disk.expected_size > kMaximumRegistryValueBytes) {
                 error_code = ERROR_INVALID_DATA;
                 return false;
             }
@@ -290,6 +303,17 @@ bool deserialize(
                     entry.expected.data.size())
                 || !valid_value(entry.original)
                 || !allowed_target(entry)) {
+                error_code = ERROR_INVALID_DATA;
+                return false;
+            }
+            const bool palette_entry = entry.key_path
+                    == L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"
+                && entry.value_name == L"AccentPalette";
+            const bool expected_valid = palette_entry
+                ? entry.expected.type == REG_BINARY && entry.expected.data.size() == 32
+                : entry.expected.type == REG_DWORD
+                    && entry.expected.data.size() == sizeof(std::uint32_t);
+            if (!expected_valid) {
                 error_code = ERROR_INVALID_DATA;
                 return false;
             }

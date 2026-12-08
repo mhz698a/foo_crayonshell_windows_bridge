@@ -19,14 +19,15 @@ struct Target {
     const wchar_t* name;
 };
 
-constexpr std::array<Target, 7> kTargets{{
+constexpr std::array<Target, 8> kTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentColorMenu"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
     {L"Control Panel\\Desktop", L"AutoColorization"},
-    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"}
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"}
 }};
 
 RegistryValue dword(std::uint32_t value) {
@@ -35,6 +36,20 @@ RegistryValue dword(std::uint32_t value) {
     output.type = REG_DWORD;
     output.data.resize(sizeof(value));
     std::memcpy(output.data.data(), &value, sizeof(value));
+    return output;
+}
+
+RegistryValue accent_palette(std::uint8_t seed) {
+    RegistryValue output;
+    output.exists = true;
+    output.type = REG_BINARY;
+    output.data.resize(32);
+    for (std::size_t offset = 0; offset < output.data.size(); offset += 4) {
+        output.data[offset] = static_cast<std::uint8_t>(seed + offset);
+        output.data[offset + 1] = static_cast<std::uint8_t>(seed + offset + 1);
+        output.data[offset + 2] = static_cast<std::uint8_t>(seed + offset + 2);
+        output.data[offset + 3] = 0xff;
+    }
     return output;
 }
 
@@ -58,13 +73,17 @@ RecoveryJournalData sample_journal() {
         RecoveryJournalEntry entry;
         entry.key_path = kTargets[i].key;
         entry.value_name = kTargets[i].name;
-        if (i == kTargets.size() - 1) {
-            // Missing registry values must survive a crash/restore exactly.
+        if (i == kTargets.size() - 2) {
+            // Missing DWORD registry values survive a crash/restore exactly.
             entry.original = {};
+        } else if (i == kTargets.size() - 1) {
+            entry.original = accent_palette(0x10);
         } else {
             entry.original = dword(0x10000000u + static_cast<std::uint32_t>(i));
         }
-        entry.expected = dword(0xAABBCC00u + static_cast<std::uint32_t>(i));
+        entry.expected = i == kTargets.size() - 1
+            ? accent_palette(0x80)
+            : dword(0xAABBCC00u + static_cast<std::uint32_t>(i));
         data.accent_entries.push_back(std::move(entry));
     }
     return data;
@@ -105,21 +124,31 @@ bool run_recovery_journal_tests() {
     const auto expected = sample_journal();
     DWORD error = ERROR_SUCCESS;
 
-    auto legacy_expected = expected;
-    legacy_expected.accent_entries.pop_back();
-    passed &= expect(writer.save(legacy_expected, error),
-        "journal writer should continue accepting the previous six-entry format");
+    auto previous_expected = expected;
+    previous_expected.accent_entries.pop_back();
+    passed &= expect(writer.save(previous_expected, error),
+        "journal writer should continue accepting the previous seven-entry format");
 
     // A new store instance simulates a new helper process after a crash.
     WindowsRecoveryJournalStore restarted(journal_path);
+    RecoveryJournalData recovered_previous;
+    passed &= expect(restarted.load(recovered_previous, error),
+        "a fresh helper instance should load a previous seven-entry journal");
+    passed &= expect(equal_journal(previous_expected, recovered_previous),
+        "previous journal round-trip should preserve all seven old registry entries");
+
+    auto legacy_expected = previous_expected;
+    legacy_expected.accent_entries.pop_back();
+    passed &= expect(writer.save(legacy_expected, error),
+        "journal writer should continue accepting the oldest six-entry format");
     RecoveryJournalData recovered_legacy;
     passed &= expect(restarted.load(recovered_legacy, error),
-        "a fresh helper instance should load a previous six-entry journal");
+        "a fresh helper instance should load the oldest six-entry journal");
     passed &= expect(equal_journal(legacy_expected, recovered_legacy),
-        "legacy journal round-trip should preserve the previous six entries");
+        "oldest journal round-trip should preserve its six registry entries");
 
     passed &= expect(writer.save(expected, error),
-        "journal save should write the new seven-entry protected journal");
+        "journal save should write the new eight-entry protected journal");
     RecoveryJournalData recovered;
     passed &= expect(restarted.load(recovered, error),
         "a fresh helper instance should load the new journal");

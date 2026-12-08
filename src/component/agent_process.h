@@ -66,7 +66,7 @@ private:
         std::uint32_t response_size,
         unsigned long& error_code) noexcept;
 
-    void stop_locked() noexcept;
+    void stop_locked(bool graceful = true) noexcept;
 
     mutable std::mutex mutex_;
     HANDLE pipe_ = INVALID_HANDLE_VALUE;

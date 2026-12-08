@@ -8,6 +8,7 @@
 #endif
 
 #include <Windows.h>
+#include <TlHelp32.h>
 #include <dwmapi.h>
 #include <winternl.h>
 
@@ -38,14 +39,16 @@ struct ValueSpec {
 // DWM\ColorPrevalence and DWM\EnableWindowColorization are deliberately
 // excluded: they control the separate title-bar/window-border preference.
 constexpr std::size_t kLegacyAccentTargetCount = 6;
-constexpr std::array<ValueSpec, 7> kAccentTargets{{
+constexpr std::size_t kPreviousAccentTargetCount = 7;
+constexpr std::array<ValueSpec, 8> kAccentTargets{{
     {kDwmKey, L"AccentColor"},
     {kDwmKey, L"ColorizationColor"},
     {kDwmKey, L"ColorizationAfterglow"},
     {kExplorerAccentKey, L"AccentColorMenu"},
     {kExplorerAccentKey, L"StartColorMenu"},
     {kDesktopKey, L"AutoColorization"},
-    {kPersonalizeKey, L"ColorPrevalence"}
+    {kPersonalizeKey, L"ColorPrevalence"},
+    {kExplorerAccentKey, L"AccentPalette"}
 }};
 
 std::uint32_t read_dword(const RegistryValue* value, std::uint32_t fallback) noexcept {
@@ -64,6 +67,23 @@ RegistryValue make_dword_value(std::uint32_t value) {
     result.type = REG_DWORD;
     result.data.resize(sizeof(value));
     std::memcpy(result.data.data(), &value, sizeof(value));
+    return result;
+}
+
+RegistryValue make_accent_palette(RgbColor color) {
+    // Explorer\\Accent\\AccentPalette is a binary set of eight RGBA entries.
+    // Windows does not regenerate this palette from AccentColorMenu.
+    RegistryValue result;
+    result.exists = true;
+    result.type = REG_BINARY;
+    result.data.resize(8u * 4u);
+    for (std::size_t slot = 0; slot < 8; ++slot) {
+        const auto offset = slot * 4u;
+        result.data[offset] = color.red;
+        result.data[offset + 1] = color.green;
+        result.data[offset + 2] = color.blue;
+        result.data[offset + 3] = 0xffu;
+    }
     return result;
 }
 
@@ -101,22 +121,50 @@ DWORD open_current_user_key(
     return ::RegOpenKeyExW(HKEY_CURRENT_USER, path_copy.c_str(), 0, access, &key);
 }
 
-bool send_setting_change(const wchar_t* section, DWORD& error_code) noexcept {
-    DWORD_PTR ignored = 0;
-    const LRESULT result = ::SendMessageTimeoutW(
-        HWND_BROADCAST,
-        WM_SETTINGCHANGE,
-        0,
-        reinterpret_cast<LPARAM>(section),
-        SMTO_ABORTIFHUNG | SMTO_BLOCK,
-        1000,
-        &ignored);
-    if (result == 0) {
+bool send_nonblocking_notification(
+    UINT message,
+    const wchar_t* section,
+    DWORD& error_code) noexcept {
+    ::SetLastError(ERROR_SUCCESS);
+    const LPARAM payload = section ? reinterpret_cast<LPARAM>(section) : 0;
+    if (!::SendNotifyMessageW(HWND_BROADCAST, message, 0, payload)) {
         error_code = ::GetLastError();
-        if (error_code == ERROR_SUCCESS) error_code = ERROR_TIMEOUT;
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
         return false;
     }
     return true;
+}
+
+void restart_start_menu_host() noexcept {
+    DWORD current_session = 0;
+    (void)::ProcessIdToSessionId(::GetCurrentProcessId(), &current_session);
+
+    HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (::Process32FirstW(snapshot, &entry)) {
+        do {
+            if (_wcsicmp(entry.szExeFile, L"StartMenuExperienceHost.exe") != 0) {
+                continue;
+            }
+
+            DWORD process_session = 0;
+            if (!::ProcessIdToSessionId(entry.th32ProcessID, &process_session)
+                || process_session != current_session) {
+                continue;
+            }
+
+            HANDLE process = ::OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+            if (!process) continue;
+            // Windows launches this host again on demand. Explorer itself is
+            // deliberately left running.
+            (void)::TerminateProcess(process, ERROR_SUCCESS);
+            ::CloseHandle(process);
+        } while (::Process32NextW(snapshot, &entry));
+    }
+    ::CloseHandle(snapshot);
 }
 
 } // namespace
@@ -263,37 +311,22 @@ bool WindowsRegistryStore::erase(
 }
 
 bool WindowsSettingsNotifier::notify(DWORD& error_code) noexcept {
-    bool success = true;
-    DWORD first_error = ERROR_SUCCESS;
+    // Settings notifies the shell with ImmersiveColorSet. SendNotifyMessage is
+    // asynchronous for other threads, avoiding one-second waits per window
+    // while the agent holds its single-request IPC pipe.
+    bool success = send_nonblocking_notification(
+        WM_SETTINGCHANGE, L"ImmersiveColorSet", error_code);
+    DWORD first_error = success ? ERROR_SUCCESS : error_code;
 
-    if (!send_setting_change(kDwmKey, error_code)) {
+    DWORD theme_error = ERROR_SUCCESS;
+    if (!send_nonblocking_notification(WM_THEMECHANGED, nullptr, theme_error)) {
         success = false;
-        first_error = error_code;
-    }
-    if (!send_setting_change(kExplorerAccentKey, error_code)) {
-        success = false;
-        if (first_error == ERROR_SUCCESS) first_error = error_code;
-    }
-    if (!send_setting_change(kPersonalizeKey, error_code)) {
-        success = false;
-        if (first_error == ERROR_SUCCESS) first_error = error_code;
-    }
-    // Tell the shell to rebuild its immersive color resources immediately.
-    if (!send_setting_change(L"ImmersiveColorSet", error_code)) {
-        success = false;
-        if (first_error == ERROR_SUCCESS) first_error = error_code;
+        if (first_error == ERROR_SUCCESS) first_error = theme_error;
     }
 
-    DWORD_PTR ignored = 0;
-    if (::SendMessageTimeoutW(
-            HWND_BROADCAST, WM_THEMECHANGED, 0, 0,
-            SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &ignored) == 0) {
-        success = false;
-        if (first_error == ERROR_SUCCESS) {
-            first_error = ::GetLastError();
-            if (first_error == ERROR_SUCCESS) first_error = ERROR_TIMEOUT;
-        }
-    }
+    // StartMenuExperienceHost caches AccentPalette separately from registry
+    // values. Refresh only that host; never restart explorer.exe.
+    restart_start_menu_host();
 
     error_code = success ? ERROR_SUCCESS : first_error;
     return success;
@@ -360,12 +393,13 @@ bool WindowsAccentEngine::validate_journal(
     const auto entry_count = data.accent_entries.size();
     if (!data.accent_active
         || (entry_count != kLegacyAccentTargetCount
+            && entry_count != kPreviousAccentTargetCount
             && entry_count != kAccentTargets.size())) {
         return false;
     }
 
-    // Six-entry journals belong to the previous bridge build and remain
-    // recoverable. New sessions contain the seventh Start/taskbar preference.
+    // Six- and seven-entry journals from older builds remain recoverable.
+    // New sessions also own the independent binary AccentPalette value.
     for (std::size_t i = 0; i < entry_count; ++i) {
         const auto& target = kAccentTargets[i];
         const auto matches = std::count_if(
@@ -382,10 +416,14 @@ bool WindowsAccentEngine::validate_journal(
             && (entry.original.type != REG_NONE || !entry.original.data.empty())) {
             return false;
         }
+        const bool palette_entry = entry.key_path == kExplorerAccentKey
+            && entry.value_name == L"AccentPalette";
+        const bool expected_valid = palette_entry
+            ? entry.expected.type == REG_BINARY && entry.expected.data.size() == 32
+            : entry.expected.type == REG_DWORD
+                && entry.expected.data.size() == sizeof(std::uint32_t);
         if (entry.original.data.size() > 64 * 1024
-            || !entry.expected.exists
-            || entry.expected.type != REG_DWORD
-            || entry.expected.data.size() != sizeof(std::uint32_t)) {
+            || !entry.expected.exists || !expected_valid) {
             return false;
         }
     }
@@ -595,18 +633,20 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             }
         }
 
-        // Upgrade an active six-entry journal before applying the new setting.
-        // Capture the current Start/taskbar checkbox state as its own baseline.
-        const auto has_taskbar_preference = std::any_of(
-            journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
-            [](const RecoveryJournalEntry& entry) {
-                return entry.key_path == kPersonalizeKey
-                    && entry.value_name == L"ColorPrevalence";
-            });
-        if (!has_taskbar_preference) {
+        // Upgrade six/seven-entry journals to the latest target set. Capture
+        // missing baselines for Start/taskbar prevalence and AccentPalette.
+        for (const auto& target : kAccentTargets) {
+            const auto existing = std::find_if(
+                journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
+                [&target](const RecoveryJournalEntry& entry) {
+                    return entry.key_path == target.key
+                        && entry.value_name == target.name;
+                });
+            if (existing != journal_data.accent_entries.end()) continue;
+
             RecoveryJournalEntry entry;
-            entry.key_path = kPersonalizeKey;
-            entry.value_name = L"ColorPrevalence";
+            entry.key_path = target.key;
+            entry.value_name = target.name;
             if (!registry_.read(
                     entry.key_path, entry.value_name, entry.original, error)) {
                 result.result = ipc::AccentResultCode::RegistryReadFailed;
@@ -633,7 +673,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         const auto afterglow_alpha = static_cast<std::uint8_t>(
             read_dword(afterglow, 0xC4000000u) >> 24);
 
-        const std::array<RecoveryJournalEntry, 7> targets{{
+        const std::array<RecoveryJournalEntry, 8> targets{{
             {kDwmKey, L"AccentColor", {},
                 make_dword_value(to_abgr(color))},
             {kDwmKey, L"ColorizationColor", {},
@@ -649,7 +689,10 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             // Windows 11 "Show accent color on Start and taskbar".
             // Do not change DWM\\ColorPrevalence (title bars/window borders).
             {kPersonalizeKey, L"ColorPrevalence", {},
-                make_dword_value(1)}
+                make_dword_value(1)},
+            // Start surfaces consume this independent eight-entry RGBA palette.
+            {kExplorerAccentKey, L"AccentPalette", {},
+                make_accent_palette(color)}
         }};
 
         for (const auto& target : targets) {

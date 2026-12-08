@@ -231,6 +231,9 @@ bool run_windows_accent_engine_tests() {
     FakeRegistry registry;
     seed_registry(registry);
     const auto original = registry.values;
+    const auto palette_original_it = original.find({explorer, L"AccentPalette"});
+    const auto palette_original = palette_original_it == original.end()
+        ? RegistryValue{} : palette_original_it->second;
     FakeNotifier notifier;
     notifier.effective_rgb = 0x123456;
     FakeJournal journal;
@@ -255,8 +258,8 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
-    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 7,
-        "successful apply should journal Accent values and Start/taskbar preference");
+    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
+        "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
         applied.effective_rgb == 0x123456
             && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
@@ -273,16 +276,30 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(registry, personalize, L"ColorPrevalence") == 1,
         "native accent apply should enable the Start/taskbar accent preference");
+
+    const auto palette_applied = registry.values.find({explorer, L"AccentPalette"});
+    bool palette_matches = palette_applied != registry.values.end()
+        && palette_applied->second.exists
+        && palette_applied->second.type == REG_BINARY
+        && palette_applied->second.data.size() == 32;
+    if (palette_matches) {
+        for (std::size_t offset = 0; offset < 32; offset += 4) {
+            palette_matches = palette_matches
+                && palette_applied->second.data[offset] == 0x12
+                && palette_applied->second.data[offset + 1] == 0x34
+                && palette_applied->second.data[offset + 2] == 0x56
+                && palette_applied->second.data[offset + 3] == 0xff;
+        }
+    }
+    passed &= expect(
+        palette_matches,
+        "Start/taskbar AccentPalette should contain eight RGBA entries for the selected color");
     passed &= expect(
         get_dword(registry, dwm, L"ColorPrevalence") == 1
             && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
         "native Accent must not alter the separate title-bar/window-border setting");
 
-    const auto palette_before_restore = registry.values.find({explorer, L"AccentPalette"});
-    const auto palette_copy = palette_before_restore == registry.values.end()
-        ? RegistryValue{} : palette_before_restore->second;
-
-    // The previous build stored six entries and never owned ColorPrevalence
+    // The previous build stored seven entries and never owned AccentPalette.
     // under Themes\Personalize. Its pending recovery remains valid and must
     // leave that new preference untouched.
     FakeRegistry legacy_registry;
@@ -299,11 +316,39 @@ bool run_windows_accent_engine_tests() {
         {10, 0, 26100, VER_NT_WORKSTATION});
     passed &= expect(legacy_recovery.recover_pending(recovery_error),
         "six-entry legacy journal should remain recoverable");
+    const auto legacy_palette = legacy_registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
-        get_dword(legacy_registry, personalize, L"ColorPrevalence") == 0,
-        "legacy journal recovery must not claim the newly managed taskbar preference");
+        legacy_palette != legacy_registry.values.end()
+            && legacy_palette->second.data == palette_original.data,
+        "seven-entry legacy recovery must not claim the newly managed AccentPalette");
     passed &= expect(!legacy_journal.data.accent_active,
-        "legacy journal should clear after a successful restore");
+        "seven-entry legacy journal should clear after a successful restore");
+
+    // The oldest six-entry journal predates both the Personalize checkbox and
+    // AccentPalette ownership.
+    FakeRegistry oldest_registry;
+    seed_registry(oldest_registry);
+    FakeJournal oldest_journal;
+    oldest_journal.data = journal.data;
+    oldest_journal.data.accent_entries.pop_back();
+    oldest_journal.data.accent_entries.pop_back();
+    for (const auto& entry : oldest_journal.data.accent_entries) {
+        oldest_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
+    }
+    FakeNotifier oldest_notifier;
+    WindowsAccentEngine oldest_recovery(
+        oldest_registry, oldest_notifier, oldest_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(oldest_recovery.recover_pending(recovery_error),
+        "six-entry oldest journal should remain recoverable");
+    passed &= expect(
+        get_dword(oldest_registry, personalize, L"ColorPrevalence") == 0,
+        "six-entry recovery must not claim the added Start/taskbar checkbox");
+    const auto oldest_palette = oldest_registry.values.find({explorer, L"AccentPalette"});
+    passed &= expect(
+        oldest_palette != oldest_registry.values.end()
+            && oldest_palette->second.data == palette_original.data,
+        "six-entry recovery must preserve AccentPalette it never owned");
 
     // A second apply must keep the first baseline while updating the expected
     // owned values written by the bridge.
@@ -323,8 +368,9 @@ bool run_windows_accent_engine_tests() {
     const auto palette_after_restore = registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         palette_after_restore != registry.values.end()
-            && palette_after_restore->second.data == palette_copy.data,
-        "AccentPalette must remain untouched by journal restore");
+            && palette_after_restore->second.type == palette_original.type
+            && palette_after_restore->second.data == palette_original.data,
+        "restore must return AccentPalette byte-for-byte to its original value");
 
     const int notifications_after_restore = notifier.calls;
     const auto restored_again = engine.restore();
