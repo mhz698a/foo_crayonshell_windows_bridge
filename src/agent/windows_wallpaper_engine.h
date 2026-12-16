@@ -20,6 +20,7 @@ struct WallpaperMonitorSnapshot {
 
 struct WallpaperJournalData {
     bool active = false;
+    bool applied_confirmed = false;
     bool slideshow_configured = false;
     bool desktop_enabled = false;
     std::uint32_t slideshow_options = 0;
