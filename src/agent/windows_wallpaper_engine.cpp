@@ -804,6 +804,16 @@ bool WindowsWallpaperEngine::current_state_is_owned(
         return false;
     }
 
+    DESKTOP_SLIDESHOW_STATE current_desktop_state{};
+    result = wallpaper_->GetStatus(&current_desktop_state);
+    if (FAILED(result)) {
+        error_code = hresult_error(result);
+        return false;
+    }
+    const bool wallpaper_enabled = (current_desktop_state & DSS_ENABLED) != 0;
+    const bool expected_enabled = data.applied_kind == kAppliedImage;
+    if (wallpaper_enabled != expected_enabled) external_changes = true;
+
     for (const auto& original_monitor : data.monitors) {
         std::wstring current_path;
         if (!read_monitor_wallpaper(
@@ -906,7 +916,6 @@ bool WindowsWallpaperEngine::restore_snapshot(
             }
         }
     } else {
-        bool any_original_image = false;
         for (const auto& original_monitor : data.monitors) {
             std::wstring current_path;
             if (!read_monitor_wallpaper(
@@ -939,7 +948,6 @@ bool WindowsWallpaperEngine::restore_snapshot(
                     return false;
                 }
             }
-            if (!original_monitor.wallpaper_path.empty()) any_original_image = true;
         }
 
         COLORREF current_color = 0;
@@ -964,7 +972,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
         }
 
         if (!ownership_conflict) {
-            result = wallpaper_->Enable(any_original_image ? TRUE : FALSE);
+            result = wallpaper_->Enable(data.slideshow_enabled ? TRUE : FALSE);
             if (FAILED(result)) {
                 error_code = hresult_error(result);
                 return false;
@@ -1168,7 +1176,8 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
                 HRESULT_FROM_WIN32(error), error);
         }
 
-        const HRESULT result = wallpaper_->SetWallpaper(nullptr, native_path.c_str());
+        HRESULT result = wallpaper_->SetWallpaper(nullptr, native_path.c_str());
+        if (SUCCEEDED(result)) result = wallpaper_->Enable(TRUE);
         if (FAILED(result)) {
             return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
         }
