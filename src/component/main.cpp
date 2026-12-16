@@ -159,6 +159,38 @@ std::string taskbar_status_json(const ipc::TaskbarStatusPayload& status) {
 }
 
 
+
+const char* wallpaper_state_name(ipc::WallpaperState state) noexcept {
+    switch (state) {
+    case ipc::WallpaperState::Unknown: return "unknown";
+    case ipc::WallpaperState::ImageApplied: return "image-applied";
+    case ipc::WallpaperState::SolidColorApplied: return "solid-color-applied";
+    case ipc::WallpaperState::Restored: return "restored";
+    case ipc::WallpaperState::Unsupported: return "unsupported";
+    case ipc::WallpaperState::ExternalChangesPreserved: return "external-changes-preserved";
+    case ipc::WallpaperState::Error: return "error";
+    default: return "unknown";
+    }
+}
+
+std::string wallpaper_status_json(const ipc::WallpaperStatusPayload& status) {
+    char color[8]{};
+    std::snprintf(color, sizeof(color), "#%06X",
+        static_cast<unsigned int>(status.color_rgb & 0x00ffffffu));
+    const bool success = status.state != ipc::WallpaperState::Unsupported
+        && status.state != ipc::WallpaperState::Error;
+    const bool external_changes =
+        (status.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0;
+    return std::string("{\\"success\\":") + (success ? "true" : "false")
+        + ",\\"state\\":\\"" + wallpaper_state_name(status.state)
+        + "\\",\\"hresult\\":" + std::to_string(status.hresult)
+        + ",\\"win32Error\\":" + std::to_string(status.win32_error)
+        + ",\\"monitorCount\\":" + std::to_string(status.monitor_count)
+        + ",\\"color\\":\\"" + color
+        + "\\",\\"externalChangesPreserved\\":"
+        + (external_changes ? "true" : "false") + "}";
+}
+
 class ForegroundMonitor;
 
 std::atomic<ForegroundMonitor*> g_foreground_monitor{nullptr};
@@ -530,6 +562,99 @@ http::Response handle_request(
                 error)};
         }
         return {200, taskbar_status_json(status)};
+    }
+
+
+    if (request.method == "GET" && request.target == "/api/v1/wallpaper/capabilities") {
+        ipc::WallpaperCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_wallpaper_capabilities(capabilities, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Wallpaper capabilities.",
+                error)};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kWallpaperCapabilitySupported) != 0;
+        const bool recovery_ready =
+            (capabilities.flags & ipc::kWallpaperCapabilityRecoveryReady) != 0;
+        const bool per_monitor =
+            (capabilities.flags & ipc::kWallpaperCapabilityPerMonitor) != 0;
+        return {
+            200,
+            std::string("{\\"success\\":true,\\"supported\\":")
+                + (supported ? "true" : "false")
+                + ",\\"recoveryReady\\":" + (recovery_ready ? "true" : "false")
+                + ",\\"perMonitor\\":" + (per_monitor ? "true" : "false")
+                + ",\\"monitorCount\\":" + std::to_string(capabilities.monitor_count)
+                + ",\\"hresult\\":" + std::to_string(capabilities.hresult) + "}"
+        };
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/wallpaper/status") {
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_wallpaper_status(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return the Wallpaper state.",
+                error)};
+        }
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/wallpaper/apply") {
+        std::wstring image_path;
+        std::uint32_t rgb = 0;
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (parse_wallpaper_image_body(request.body, image_path)) {
+            if (!agent.apply_wallpaper_image(image_path, status, error)) {
+                return {503, agent_error_json(
+                    "WINDOWS_AGENT_UNAVAILABLE",
+                    "The Windows helper did not accept the Wallpaper image request.",
+                    error)};
+            }
+        } else if (parse_wallpaper_color_body(request.body, rgb)) {
+            if (!agent.apply_wallpaper_solid_color(rgb, status, error)) {
+                return {503, agent_error_json(
+                    "WINDOWS_AGENT_UNAVAILABLE",
+                    "The Windows helper did not accept the Wallpaper solid-color request.",
+                    error)};
+            }
+        } else {
+            return {400, error_json(
+                "INVALID_WALLPAPER_REQUEST",
+                "Expected exactly a {path} with an absolute Windows path or a {color} with #RRGGBB.")};
+        }
+
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/wallpaper/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The Wallpaper restore endpoint accepts an empty JSON object only.")};
+        }
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_wallpaper(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Wallpaper restore request.",
+                error)};
+        }
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
     }
 
     return {404, error_json("NOT_FOUND", "The requested Windows bridge endpoint does not exist.")};
