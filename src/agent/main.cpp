@@ -99,7 +99,7 @@ int run_agent(
         craybridge::windows::event_log::report(
             craybridge::windows::event_log::Level::Error,
             L"WindowsAgent", L"initialize-com-apartment",
-            hresult_error(apartment_result), apartment_result, 0,
+            HRESULT_CODE(apartment_result), apartment_result, 0,
             L"Windows Wallpaper Engine could not initialize its COM apartment.");
     }
 
