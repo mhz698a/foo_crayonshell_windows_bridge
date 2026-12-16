@@ -150,7 +150,7 @@ Ante desconexión inesperada del canal o terminación del host, el helper ejecut
 
 - [x] Etapa 0 — Contrato de Appearance Engine y separación de propiedad documentados.
 - [x] Etapa 1 — CrayonShell ya guarda la selección de modalidad por tema y conserva las reglas existentes como `custom-color`.
-- [ ] Etapa 2 — Migración formal del esquema de ajustes en CrayonShell.
+- [x] Etapa 2 — Migración del proveedor de ajustes de CrayonShell de versión 4 a 5, incluido Settings Backup/Restore.
 - [ ] Etapa 3 — Implementación nativa de Windows Appearance Engine en este repositorio.
 
-La modalidad `windows-light` está guardada, pero el controlador de CrayonShell la mantiene pendiente y libera cualquier sesión Accent anterior. Este Bridge todavía no recibe solicitudes de Appearance. La siguiente etapa global es la Etapa 2 de CrayonShell; la implementación nativa comenzará en la Etapa 3 de este repositorio.
+La modalidad `windows-light` está guardada, pero el controlador de CrayonShell la mantiene pendiente y libera cualquier sesión Accent anterior. Este Bridge todavía no recibe solicitudes de Appearance. La siguiente etapa global es la Etapa 3: implementar el motor nativo en este repositorio.
