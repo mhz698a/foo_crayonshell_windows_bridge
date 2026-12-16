@@ -21,7 +21,7 @@ struct WallpaperMonitorSnapshot {
 struct WallpaperJournalData {
     bool active = false;
     bool slideshow_configured = false;
-    bool slideshow_enabled = false;
+    bool desktop_enabled = false;
     std::uint32_t slideshow_options = 0;
     std::uint32_t slideshow_tick = 0;
     COLORREF background_color = RGB(0, 0, 0);
