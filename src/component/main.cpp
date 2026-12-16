@@ -5,6 +5,7 @@
 #include "service_descriptor.h"
 #include "../shared/color_value.h"
 #include "../shared/http_payload.h"
+#include "../shared/event_log.h"
 #include "../shared/version.h"
 
 #include <Windows.h>
@@ -86,6 +87,20 @@ std::string agent_error_json(
         + std::string(code) + "\",\"message\":\""
         + std::string(message) + "\",\"win32Error\":"
         + std::to_string(win32_error) + "}}";
+}
+
+std::string agent_health_error_json(
+    std::string_view code,
+    std::string_view message,
+    unsigned long win32_error,
+    unsigned long start_error,
+    DWORD process_id) {
+    return "{\"success\":false,\"error\":{\"code\":\""
+        + std::string(code) + "\",\"message\":\""
+        + std::string(message) + "\",\"win32Error\":"
+        + std::to_string(win32_error) + "},\"agentStartError\":"
+        + std::to_string(start_error) + ",\"agentProcessId\":"
+        + std::to_string(process_id) + "}";
 }
 
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
@@ -312,26 +327,33 @@ private:
 
 http::Response handle_request(
     const http::Request& request,
-    AgentProcess& agent) {
+    AgentProcess& agent,
+    const std::atomic<unsigned long>& agent_start_error) {
     if (request.method == "GET" && request.target == "/api/v1/system/health") {
         const bool agent_connected = agent.connected();
         return {
             200,
             std::string("{\"success\":true,\"service\":\"crayonshell-windows\",")
                 + "\"protocolVersion\":1,\"agentConnected\":"
-                + (agent_connected ? "true" : "false") + "}"
+                + (agent_connected ? "true" : "false")
+                + ",\"agentProcessId\":" + std::to_string(agent.process_id())
+                + ",\"agentStartError\":" + std::to_string(agent_start_error.load()) + "}"
         };
     }
 
     if (request.method == "GET" && request.target == "/api/v1/agent/health") {
         unsigned long error = ERROR_SUCCESS;
         if (!agent.ping(error)) {
-            return {503, agent_error_json(
+            return {503, agent_health_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper is not connected or did not answer the IPC request.",
-                error)};
+                error, agent_start_error.load(), agent.process_id())};
         }
-        return {200, "{\"success\":true,\"agent\":\"connected\",\"protocolVersion\":1}"};
+        return {
+            200,
+            std::string("{\"success\":true,\"agent\":\"connected\",\"protocolVersion\":1,")
+                + "\"agentProcessId\":" + std::to_string(agent.process_id()) + "}"
+        };
     }
 
     if (request.method == "POST" && request.target == "/api/v1/agent/ping") {
@@ -716,12 +738,24 @@ private:
 
         const auto recovery_journal = profile_root
             / L"foo_crayonshell_windows_bridge" / L"recovery.bin";
+        std::atomic<unsigned long> agent_start_error{ERROR_SUCCESS};
         unsigned long agent_error = ERROR_SUCCESS;
-        if (helper_path.empty()
-            || !agent.start(helper_path, recovery_journal, agent_error)) {
+        const bool initial_agent_started = !helper_path.empty()
+            && agent.start(helper_path, recovery_journal, agent_error);
+        if (!initial_agent_started) {
+            if (helper_path.empty()) agent_error = ERROR_PATH_NOT_FOUND;
+            agent_start_error.store(agent_error);
             OutputDebugStringA(
                 "foo_crayonshell_windows_bridge: Windows helper is unavailable; "
                 "the supervisor will retry while the local service remains available.\n");
+            event_log::report(
+                event_log::Level::Error, L"WindowsAgent", L"initial-helper-start",
+                agent_error, HRESULT_FROM_WIN32(agent_error), agent.process_id(),
+                helper_path.empty()
+                    ? L"phase=resolve-helper-path; helperPathResolved=false"
+                    : L"phase=start-helper; helperPathResolved=true");
+        } else {
+            agent_start_error.store(ERROR_SUCCESS);
         }
 
         // Reconcile a focus transition that may have occurred while the helper
@@ -741,8 +775,8 @@ private:
         }
 
         auto started = service.start(
-            [&agent](const http::Request& request) {
-                return handle_request(request, agent);
+            [&agent, &agent_start_error](const http::Request& request) {
+                return handle_request(request, agent, agent_start_error);
             },
             true);
         if (!started.success) {
@@ -797,10 +831,22 @@ private:
                 if (!agent_healthy && !shutting_down_.load()) {
                     agent.stop();
                     unsigned long restart_error = ERROR_SUCCESS;
-                    if (!agent.start(helper_path, recovery_journal, restart_error)) {
+                    const bool restarted = !helper_path.empty()
+                        && agent.start(helper_path, recovery_journal, restart_error);
+                    if (!restarted) {
+                        if (helper_path.empty()) restart_error = ERROR_PATH_NOT_FOUND;
+                        agent_start_error.store(restart_error);
                         OutputDebugStringA(
                             "foo_crayonshell_windows_bridge: Windows helper restart failed; "
                             "the supervisor will retry.\n");
+                        event_log::report(
+                            event_log::Level::Error, L"WindowsAgent", L"supervisor-helper-restart",
+                            restart_error, HRESULT_FROM_WIN32(restart_error), agent.process_id(),
+                            helper_path.empty()
+                                ? L"phase=resolve-helper-path; helperPathResolved=false"
+                                : L"phase=start-helper; helperPathResolved=true");
+                    } else {
+                        agent_start_error.store(ERROR_SUCCESS);
                     }
                 }
                 next_agent_health_check =
