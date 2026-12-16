@@ -36,6 +36,14 @@ struct WallpaperJournalData {
     std::vector<COLORREF> owned_colors;
 };
 
+[[nodiscard]] bool encode_wallpaper_journal(
+    const WallpaperJournalData& data,
+    std::vector<std::uint8_t>& output);
+
+[[nodiscard]] bool decode_wallpaper_journal(
+    const std::vector<std::uint8_t>& input,
+    WallpaperJournalData& output);
+
 class WindowsWallpaperEngine final {
 public:
     explicit WindowsWallpaperEngine(std::filesystem::path journal_path) noexcept;
