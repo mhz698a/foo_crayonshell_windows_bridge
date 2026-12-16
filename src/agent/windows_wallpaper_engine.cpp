@@ -827,8 +827,7 @@ bool WindowsWallpaperEngine::current_state_is_owned(
         }
     }
 
-    bool matches_owned_color = current_color == data.background_color
-        || current_color == data.applied_color;
+    bool matches_owned_color = current_color == data.background_color;
     if (!matches_owned_color) {
         matches_owned_color = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
             [current_color](COLORREF owned) { return current_color == owned; });
@@ -949,8 +948,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
             error_code = hresult_error(result);
             return false;
         }
-        bool color_owned = current_color == data.background_color
-            || current_color == data.applied_color;
+        bool color_owned = current_color == data.background_color;
         if (!color_owned) {
             color_owned = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
                 [current_color](COLORREF owned) { return current_color == owned; });
@@ -1136,11 +1134,29 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
             return make_status(ipc::WallpaperState::Error,
                 HRESULT_FROM_WIN32(error), error);
         }
-        if (!data.active) {
-            if (!capture_original(data, error)) {
+        if (data.active) {
+            bool external_changes = false;
+            if (!current_state_is_owned(data, external_changes, error)) {
                 return make_status(ipc::WallpaperState::Error,
                     HRESULT_FROM_WIN32(error), error);
             }
+            if (external_changes) {
+                bool preserved = false;
+                if (!restore_snapshot(data, preserved, error) || !clear_journal(error)) {
+                    return make_status(ipc::WallpaperState::Error,
+                        HRESULT_FROM_WIN32(error), error);
+                }
+                external_changes_preserved_ = true;
+                state_ = ipc::WallpaperState::ExternalChangesPreserved;
+                return make_status(state_, S_OK);
+            }
+        } else if (!capture_original(data, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
+        }
+        if (std::find(data.owned_paths.begin(), data.owned_paths.end(), native_path)
+            == data.owned_paths.end()) {
+            data.owned_paths.push_back(native_path);
         }
         data.applied_kind = kAppliedImage;
         data.applied_path = native_path;
@@ -1180,13 +1196,34 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
         return make_status(ipc::WallpaperState::Error,
             HRESULT_FROM_WIN32(error), error);
     }
-    if (!data.active && !capture_original(data, error)) {
+    if (data.active) {
+        bool external_changes = false;
+        if (!current_state_is_owned(data, external_changes, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
+        }
+        if (external_changes) {
+            bool preserved = false;
+            if (!restore_snapshot(data, preserved, error) || !clear_journal(error)) {
+                return make_status(ipc::WallpaperState::Error,
+                    HRESULT_FROM_WIN32(error), error);
+            }
+            external_changes_preserved_ = true;
+            state_ = ipc::WallpaperState::ExternalChangesPreserved;
+            return make_status(state_, S_OK);
+        }
+    } else if (!capture_original(data, error)) {
         return make_status(ipc::WallpaperState::Error,
             HRESULT_FROM_WIN32(error), error);
     }
 
+    const COLORREF solid_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
+    if (std::find(data.owned_colors.begin(), data.owned_colors.end(), solid_color)
+        == data.owned_colors.end()) {
+        data.owned_colors.push_back(solid_color);
+    }
     data.applied_kind = kAppliedSolidColor;
-    data.applied_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
+    data.applied_color = solid_color;
     if (!save_journal(data, error)) {
         return make_status(ipc::WallpaperState::Error,
             HRESULT_FROM_WIN32(error), error);
