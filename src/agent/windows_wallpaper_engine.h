@@ -61,7 +61,8 @@ private:
     [[nodiscard]] bool restore_snapshot(const WallpaperJournalData& data, bool& external_changes,
                                         DWORD& error_code) noexcept;
     [[nodiscard]] bool current_state_is_owned(const WallpaperJournalData& data,
-                                               bool& external_changes,
+                                               bool& wallpaper_external,
+                                               bool& color_external,
                                                DWORD& error_code) noexcept;
     [[nodiscard]] ipc::WallpaperStatusPayload make_status(
         ipc::WallpaperState state, HRESULT result, DWORD error_code = ERROR_SUCCESS) noexcept;
