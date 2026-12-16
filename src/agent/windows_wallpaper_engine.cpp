@@ -328,7 +328,7 @@ bool write_all(HANDLE file, const std::uint8_t* bytes,
 std::wstring normalize_path(std::wstring value) {
     std::replace(value.begin(), value.end(), L'/', L'\\');
     std::transform(value.begin(), value.end(), value.begin(),
-        [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
+        [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
     return value;
 }
 
@@ -1109,7 +1109,10 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::make_status(
         }
         COLORREF color = 0;
         if (SUCCEEDED(wallpaper_->GetBackgroundColor(&color))) {
-            output.color_rgb = static_cast<std::uint32_t>(color) & 0x00ffffffu;
+            output.color_rgb =
+                (static_cast<std::uint32_t>(GetRValue(color)) << 16)
+                | (static_cast<std::uint32_t>(GetGValue(color)) << 8)
+                | static_cast<std::uint32_t>(GetBValue(color));
         }
     }
     if (external_changes_preserved_) {
