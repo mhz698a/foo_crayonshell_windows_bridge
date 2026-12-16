@@ -31,6 +31,8 @@ struct WallpaperJournalData {
     std::uint32_t applied_kind = 0;
     COLORREF applied_color = RGB(0, 0, 0);
     std::wstring applied_path;
+    std::vector<std::wstring> owned_paths;
+    std::vector<COLORREF> owned_colors;
 };
 
 class WindowsWallpaperEngine final {
