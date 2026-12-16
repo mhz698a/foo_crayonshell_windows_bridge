@@ -813,6 +813,26 @@ bool WindowsWallpaperEngine::current_state_is_owned(
             return false;
         }
 
+        DESKTOP_WALLPAPER_POSITION current_position = DWPOS_FILL;
+        result = wallpaper_->GetPosition(&current_position);
+        if (FAILED(result)) {
+            error_code = hresult_error(result);
+            return false;
+        }
+        if (current_position != data.position) wallpaper_external = true;
+
+        DESKTOP_SLIDESHOW_STATE current_slideshow_state{};
+        result = wallpaper_->GetStatus(&current_slideshow_state);
+        if (FAILED(result)) {
+            error_code = hresult_error(result);
+            return false;
+        }
+        if ((current_slideshow_state & DSS_SLIDESHOW) != 0) {
+            // Wallpaper Engine never creates or enables a slideshow.
+            // An active slideshow while a static image/color is owned is external.
+            wallpaper_external = true;
+        }
+
         for (const auto& original_monitor : data.monitors) {
             std::wstring current_path;
             if (!read_monitor_wallpaper(
@@ -1239,6 +1259,7 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
 
 ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
     std::uint32_t rgb) noexcept {
+    try {
     if (!wallpaper_ || !recovery_ready_) {
         return make_status(wallpaper_ ? ipc::WallpaperState::Error
                                      : ipc::WallpaperState::Unsupported,
@@ -1301,6 +1322,10 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
     external_changes_preserved_ = false;
     last_error_ = ERROR_SUCCESS;
     return make_status(state_, S_OK);
+    } catch (...) {
+        return make_status(ipc::WallpaperState::Error,
+            E_OUTOFMEMORY, ERROR_NOT_ENOUGH_MEMORY);
+    }
 }
 
 ipc::WallpaperStatusPayload WindowsWallpaperEngine::restore() noexcept {
