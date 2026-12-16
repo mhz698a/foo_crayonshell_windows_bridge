@@ -674,376 +674,376 @@ bool WindowsWallpaperEngine::capture_original(
     WallpaperJournalData& data, DWORD& error_code) noexcept {
     try {
     if (!wallpaper_) {
-        error_code = ERROR_NOT_SUPPORTED;
-        return false;
-    }
-
-    data = {};
-    UINT monitor_count = 0;
-    HRESULT result = wallpaper_->GetMonitorDevicePathCount(&monitor_count);
-    if (FAILED(result) || monitor_count == 0 || monitor_count > kMaximumMonitors) {
-        error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-        return false;
-    }
-
-    result = wallpaper_->GetBackgroundColor(&data.background_color);
-    if (FAILED(result)) {
-        error_code = hresult_error(result);
-        return false;
-    }
-    result = wallpaper_->GetPosition(&data.position);
-    if (FAILED(result)) {
-        error_code = hresult_error(result);
-        return false;
-    }
-
-    DESKTOP_SLIDESHOW_STATE slideshow_state{};
-    result = wallpaper_->GetStatus(&slideshow_state);
-    if (FAILED(result)) {
-        error_code = hresult_error(result);
-        return false;
-    }
-    data.slideshow_configured = (slideshow_state & DSS_SLIDESHOW) != 0;
-    data.desktop_enabled = (slideshow_state & DSS_ENABLED) != 0;
-
-    if (data.slideshow_configured) {
-        IShellItemArray* items = nullptr;
-        result = wallpaper_->GetSlideshow(&items);
-        if (FAILED(result) || !items) {
-            if (items) items->Release();
-            error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-            return false;
-        }
-
-        DWORD item_count = 0;
-        result = items->GetCount(&item_count);
-        if (FAILED(result) || item_count == 0 || item_count > kMaximumSlideshowItems) {
-            items->Release();
-            error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-            return false;
-        }
-
-        for (DWORD index = 0; index < item_count; ++index) {
-            IShellItem* item = nullptr;
-            result = items->GetItemAt(index, &item);
-            if (FAILED(result) || !item) {
-                if (item) item->Release();
-                items->Release();
-                error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-                return false;
-            }
-            PWSTR display_name = nullptr;
-            result = item->GetDisplayName(SIGDN_FILESYSPATH, &display_name);
-            item->Release();
-            if (FAILED(result) || !display_name || *display_name == L'\0') {
-                if (display_name) ::CoTaskMemFree(display_name);
-                items->Release();
-                error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-                return false;
-            }
-            data.slideshow_items.emplace_back(display_name);
-            ::CoTaskMemFree(display_name);
-        }
-        items->Release();
-
-        UINT slideshow_tick = 0;
-        DESKTOP_SLIDESHOW_OPTIONS options{};
-        result = wallpaper_->GetSlideshowOptions(&options, &slideshow_tick);
-        if (FAILED(result)) {
-            error_code = hresult_error(result);
-            return false;
-        }
-        data.slideshow_options = static_cast<std::uint32_t>(options);
-        data.slideshow_tick = slideshow_tick;
-    }
-
-    data.monitors.reserve(monitor_count);
-    for (UINT index = 0; index < monitor_count; ++index) {
-        PWSTR monitor_id = nullptr;
-        result = wallpaper_->GetMonitorDevicePathAt(index, &monitor_id);
-        if (FAILED(result) || !monitor_id || *monitor_id == L'\0') {
-            if (monitor_id) ::CoTaskMemFree(monitor_id);
-            error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-            return false;
-        }
-
-        WallpaperMonitorSnapshot monitor;
-        monitor.monitor_id.assign(monitor_id);
-        ::CoTaskMemFree(monitor_id);
-
-        if (!read_monitor_wallpaper(
-                wallpaper_, monitor.monitor_id, monitor.wallpaper_path, result)) {
-            error_code = hresult_error(result);
-            return false;
-        }
-        data.monitors.push_back(std::move(monitor));
-    }
-
-    if (!data.slideshow_configured) {
-        data.desktop_enabled = std::any_of(data.monitors.begin(), data.monitors.end(),
-            [](const WallpaperMonitorSnapshot& monitor) {
-                return !monitor.wallpaper_path.empty();
-            });
-    }
-
-    data.active = true;
-    error_code = ERROR_SUCCESS;
-    return true;
-    } catch (...) {
-        error_code = ERROR_NOT_ENOUGH_MEMORY;
-        return false;
-    }
-}
-
-bool WindowsWallpaperEngine::current_state_is_owned(
-    const WallpaperJournalData& data,
-    bool& wallpaper_external,
-    bool& color_external,
-    DWORD& error_code) noexcept {
-    try {
-        wallpaper_external = false;
-        color_external = false;
-        if (!wallpaper_) {
             error_code = ERROR_NOT_SUPPORTED;
             return false;
         }
 
-        COLORREF current_color = 0;
-        HRESULT result = wallpaper_->GetBackgroundColor(&current_color);
+        data = {};
+        UINT monitor_count = 0;
+        HRESULT result = wallpaper_->GetMonitorDevicePathCount(&monitor_count);
+        if (FAILED(result) || monitor_count == 0 || monitor_count > kMaximumMonitors) {
+            error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+            return false;
+        }
+
+        result = wallpaper_->GetBackgroundColor(&data.background_color);
+        if (FAILED(result)) {
+            error_code = hresult_error(result);
+            return false;
+        }
+        result = wallpaper_->GetPosition(&data.position);
         if (FAILED(result)) {
             error_code = hresult_error(result);
             return false;
         }
 
-        for (const auto& original_monitor : data.monitors) {
-            std::wstring current_path;
-            if (!read_monitor_wallpaper(
-                    wallpaper_, original_monitor.monitor_id, current_path, result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
-
-            const bool matches_original = same_path(
-                current_path, original_monitor.wallpaper_path)
-                && !(data.applied_confirmed
-                    && data.applied_kind == kAppliedImage
-                    && original_monitor.wallpaper_path.empty());
-
-            bool matches_applied = false;
-            if (data.applied_kind == kAppliedSolidColor) {
-                matches_applied = current_path.empty();
-            } else {
-                matches_applied = !data.applied_path.empty()
-                    && same_path(current_path, data.applied_path);
-            }
-
-            if (!matches_applied && !data.applied_confirmed) {
-                matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
-                    [&current_path](const std::wstring& owned) {
-                        return same_path(current_path, owned);
-                    });
-                if (!matches_applied && current_path.empty()) {
-                    matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
-                        [current_color](COLORREF owned) { return current_color == owned; });
-                }
-            }
-
-            if (!matches_original && !matches_applied) wallpaper_external = true;
+        DESKTOP_SLIDESHOW_STATE slideshow_state{};
+        result = wallpaper_->GetStatus(&slideshow_state);
+        if (FAILED(result)) {
+            error_code = hresult_error(result);
+            return false;
         }
+        data.slideshow_configured = (slideshow_state & DSS_SLIDESHOW) != 0;
+        data.desktop_enabled = (slideshow_state & DSS_ENABLED) != 0;
 
-        bool matches_owned_color = current_color == data.background_color;
-        if (!matches_owned_color) {
-            matches_owned_color = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
-                [current_color](COLORREF owned) { return current_color == owned; });
-        }
-        color_external = !matches_owned_color;
-
-        error_code = ERROR_SUCCESS;
-        return true;
-    } catch (...) {
-        error_code = ERROR_NOT_ENOUGH_MEMORY;
-        return false;
-    }
-}
-
-bool WindowsWallpaperEngine::restore_snapshot(
-    const WallpaperJournalData& data,
-    bool& external_changes,
-    DWORD& error_code) noexcept {
-    try {
-    external_changes = false;
-    if (!wallpaper_) {
-        error_code = ERROR_NOT_SUPPORTED;
-        return false;
-    }
-
-    bool wallpaper_external = false;
-    bool color_external = false;
-    if (!current_state_is_owned(
-            data, wallpaper_external, color_external, error_code)) return false;
-    external_changes = wallpaper_external || color_external;
-
-    HRESULT result = S_OK;
-    if (data.slideshow_configured) {
-        if (wallpaper_external) {
-            // A manually changed wallpaper/slideshow remains untouched.
-            if (!color_external) {
-                COLORREF current_color = 0;
-                result = wallpaper_->GetBackgroundColor(&current_color);
-                if (FAILED(result)) {
-                    error_code = hresult_error(result);
-                    return false;
-                }
-                if (current_color != data.background_color) {
-                    result = wallpaper_->SetBackgroundColor(data.background_color);
-                    if (FAILED(result)) {
-                        error_code = hresult_error(result);
-                        return false;
-                    }
-                }
-            }
-        } else {
-            std::vector<PCIDLIST_ABSOLUTE> pidls;
-            pidls.reserve(data.slideshow_items.size());
-            for (const auto& path : data.slideshow_items) {
-                PIDLIST_ABSOLUTE pidl = nullptr;
-                result = ::SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr);
-                if (FAILED(result) || !pidl) {
-                    if (pidl) ::CoTaskMemFree(pidl);
-                    error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
-                    return false;
-                }
-                pidls.push_back(pidl);
-            }
-
+        if (data.slideshow_configured) {
             IShellItemArray* items = nullptr;
-            result = ::SHCreateShellItemArrayFromIDLists(
-                static_cast<UINT>(pidls.size()), pidls.data(), &items);
-            for (const auto pidl : pidls) {
-                ::CoTaskMemFree(const_cast<PIDLIST_ABSOLUTE>(pidl));
-            }
+            result = wallpaper_->GetSlideshow(&items);
             if (FAILED(result) || !items) {
                 if (items) items->Release();
                 error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
                 return false;
             }
 
-            result = wallpaper_->SetSlideshow(items);
+            DWORD item_count = 0;
+            result = items->GetCount(&item_count);
+            if (FAILED(result) || item_count == 0 || item_count > kMaximumSlideshowItems) {
+                items->Release();
+                error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                return false;
+            }
+
+            for (DWORD index = 0; index < item_count; ++index) {
+                IShellItem* item = nullptr;
+                result = items->GetItemAt(index, &item);
+                if (FAILED(result) || !item) {
+                    if (item) item->Release();
+                    items->Release();
+                    error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                    return false;
+                }
+                PWSTR display_name = nullptr;
+                result = item->GetDisplayName(SIGDN_FILESYSPATH, &display_name);
+                item->Release();
+                if (FAILED(result) || !display_name || *display_name == L'\0') {
+                    if (display_name) ::CoTaskMemFree(display_name);
+                    items->Release();
+                    error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                    return false;
+                }
+                data.slideshow_items.emplace_back(display_name);
+                ::CoTaskMemFree(display_name);
+            }
             items->Release();
+
+            UINT slideshow_tick = 0;
+            DESKTOP_SLIDESHOW_OPTIONS options{};
+            result = wallpaper_->GetSlideshowOptions(&options, &slideshow_tick);
             if (FAILED(result)) {
                 error_code = hresult_error(result);
                 return false;
             }
-            result = wallpaper_->SetSlideshowOptions(
-                static_cast<DESKTOP_SLIDESHOW_OPTIONS>(data.slideshow_options),
-                data.slideshow_tick);
-            if (FAILED(result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
-            if (!color_external) {
-                COLORREF current_color = 0;
-                result = wallpaper_->GetBackgroundColor(&current_color);
-                if (FAILED(result)) {
-                    error_code = hresult_error(result);
-                    return false;
-                }
-                if (current_color != data.background_color) {
-                    result = wallpaper_->SetBackgroundColor(data.background_color);
-                    if (FAILED(result)) {
-                        error_code = hresult_error(result);
-                        return false;
-                    }
-                }
-            }
-            result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
-            if (FAILED(result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
+            data.slideshow_options = static_cast<std::uint32_t>(options);
+            data.slideshow_tick = slideshow_tick;
         }
-    } else {
-        for (const auto& original_monitor : data.monitors) {
-            std::wstring current_path;
+
+        data.monitors.reserve(monitor_count);
+        for (UINT index = 0; index < monitor_count; ++index) {
+            PWSTR monitor_id = nullptr;
+            result = wallpaper_->GetMonitorDevicePathAt(index, &monitor_id);
+            if (FAILED(result) || !monitor_id || *monitor_id == L'\0') {
+                if (monitor_id) ::CoTaskMemFree(monitor_id);
+                error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                return false;
+            }
+
+            WallpaperMonitorSnapshot monitor;
+            monitor.monitor_id.assign(monitor_id);
+            ::CoTaskMemFree(monitor_id);
+
             if (!read_monitor_wallpaper(
-                    wallpaper_, original_monitor.monitor_id, current_path, result)) {
+                    wallpaper_, monitor.monitor_id, monitor.wallpaper_path, result)) {
                 error_code = hresult_error(result);
                 return false;
             }
-
-            const bool matches_original = same_path(
-                current_path, original_monitor.wallpaper_path);
-            bool matches_applied = false;
-            if (data.applied_kind == kAppliedSolidColor) {
-                matches_applied = current_path.empty();
-            } else {
-                matches_applied = !data.applied_path.empty()
-                    && same_path(current_path, data.applied_path);
-            }
-            if (!matches_applied && !data.applied_confirmed) {
-                matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
-                    [&current_path](const std::wstring& owned) {
-                        return same_path(current_path, owned);
-                    });
-                if (!matches_applied && current_path.empty()) {
-                    COLORREF pending_color = 0;
-                    result = wallpaper_->GetBackgroundColor(&pending_color);
-                    if (FAILED(result)) {
-                        error_code = hresult_error(result);
-                        return false;
-                    }
-                    matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
-                        [pending_color](COLORREF owned) { return pending_color == owned; });
-                }
-            }
-            if (!matches_original && !matches_applied) {
-                external_changes = true;
-                continue;
-            }
-
-            if (!matches_original && !original_monitor.wallpaper_path.empty()) {
-                result = wallpaper_->SetWallpaper(
-                    original_monitor.monitor_id.c_str(),
-                    original_monitor.wallpaper_path.c_str());
-                if (FAILED(result)) {
-                    error_code = hresult_error(result);
-                    return false;
-                }
-            }
+            data.monitors.push_back(std::move(monitor));
         }
 
-        COLORREF current_color = 0;
-        result = wallpaper_->GetBackgroundColor(&current_color);
-        if (FAILED(result)) {
-            error_code = hresult_error(result);
+        if (!data.slideshow_configured) {
+            data.desktop_enabled = std::any_of(data.monitors.begin(), data.monitors.end(),
+                [](const WallpaperMonitorSnapshot& monitor) {
+                    return !monitor.wallpaper_path.empty();
+                });
+        }
+
+        data.active = true;
+        error_code = ERROR_SUCCESS;
+        return true;
+        } catch (...) {
+            error_code = ERROR_NOT_ENOUGH_MEMORY;
             return false;
-        }
-        bool color_owned = current_color == data.background_color;
-        if (!color_owned) {
-            color_owned = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
-                [current_color](COLORREF owned) { return current_color == owned; });
-        }
-        if (color_owned && current_color != data.background_color) {
-            result = wallpaper_->SetBackgroundColor(data.background_color);
-            if (FAILED(result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
-        } else if (!color_owned) {
-            external_changes = true;
-        }
-
-        if (!wallpaper_external) {
-            result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
-            if (FAILED(result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
         }
     }
 
-    error_code = ERROR_SUCCESS;
-    return true;
+    bool WindowsWallpaperEngine::current_state_is_owned(
+        const WallpaperJournalData& data,
+        bool& wallpaper_external,
+        bool& color_external,
+        DWORD& error_code) noexcept {
+        try {
+            wallpaper_external = false;
+            color_external = false;
+            if (!wallpaper_) {
+                error_code = ERROR_NOT_SUPPORTED;
+                return false;
+            }
+
+            COLORREF current_color = 0;
+            HRESULT result = wallpaper_->GetBackgroundColor(&current_color);
+            if (FAILED(result)) {
+                error_code = hresult_error(result);
+                return false;
+            }
+
+            for (const auto& original_monitor : data.monitors) {
+                std::wstring current_path;
+                if (!read_monitor_wallpaper(
+                        wallpaper_, original_monitor.monitor_id, current_path, result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+
+                const bool matches_original = same_path(
+                    current_path, original_monitor.wallpaper_path)
+                    && !(data.applied_confirmed
+                        && data.applied_kind == kAppliedImage
+                        && original_monitor.wallpaper_path.empty());
+
+                bool matches_applied = false;
+                if (data.applied_kind == kAppliedSolidColor) {
+                    matches_applied = current_path.empty();
+                } else {
+                    matches_applied = !data.applied_path.empty()
+                        && same_path(current_path, data.applied_path);
+                }
+
+                if (!matches_applied && !data.applied_confirmed) {
+                    matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                        [&current_path](const std::wstring& owned) {
+                            return same_path(current_path, owned);
+                        });
+                    if (!matches_applied && current_path.empty()) {
+                        matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                            [current_color](COLORREF owned) { return current_color == owned; });
+                    }
+                }
+
+                if (!matches_original && !matches_applied) wallpaper_external = true;
+            }
+
+            bool matches_owned_color = current_color == data.background_color;
+            if (!matches_owned_color) {
+                matches_owned_color = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                    [current_color](COLORREF owned) { return current_color == owned; });
+            }
+            color_external = !matches_owned_color;
+
+            error_code = ERROR_SUCCESS;
+            return true;
+        } catch (...) {
+            error_code = ERROR_NOT_ENOUGH_MEMORY;
+            return false;
+        }
+    }
+
+    bool WindowsWallpaperEngine::restore_snapshot(
+        const WallpaperJournalData& data,
+        bool& external_changes,
+        DWORD& error_code) noexcept {
+        try {
+        external_changes = false;
+        if (!wallpaper_) {
+            error_code = ERROR_NOT_SUPPORTED;
+            return false;
+        }
+
+        bool wallpaper_external = false;
+        bool color_external = false;
+        if (!current_state_is_owned(
+                data, wallpaper_external, color_external, error_code)) return false;
+        external_changes = wallpaper_external || color_external;
+
+        HRESULT result = S_OK;
+        if (data.slideshow_configured) {
+            if (wallpaper_external) {
+                // A manually changed wallpaper/slideshow remains untouched.
+                if (!color_external) {
+                    COLORREF current_color = 0;
+                    result = wallpaper_->GetBackgroundColor(&current_color);
+                    if (FAILED(result)) {
+                        error_code = hresult_error(result);
+                        return false;
+                    }
+                    if (current_color != data.background_color) {
+                        result = wallpaper_->SetBackgroundColor(data.background_color);
+                        if (FAILED(result)) {
+                            error_code = hresult_error(result);
+                            return false;
+                        }
+                    }
+                }
+            } else {
+                std::vector<PCIDLIST_ABSOLUTE> pidls;
+                pidls.reserve(data.slideshow_items.size());
+                for (const auto& path : data.slideshow_items) {
+                    PIDLIST_ABSOLUTE pidl = nullptr;
+                    result = ::SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr);
+                    if (FAILED(result) || !pidl) {
+                        if (pidl) ::CoTaskMemFree(pidl);
+                        error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                        return false;
+                    }
+                    pidls.push_back(pidl);
+                }
+
+                IShellItemArray* items = nullptr;
+                result = ::SHCreateShellItemArrayFromIDLists(
+                    static_cast<UINT>(pidls.size()), pidls.data(), &items);
+                for (const auto pidl : pidls) {
+                    ::CoTaskMemFree(const_cast<PIDLIST_ABSOLUTE>(pidl));
+                }
+                if (FAILED(result) || !items) {
+                    if (items) items->Release();
+                    error_code = FAILED(result) ? hresult_error(result) : ERROR_INVALID_DATA;
+                    return false;
+                }
+
+                result = wallpaper_->SetSlideshow(items);
+                items->Release();
+                if (FAILED(result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+                result = wallpaper_->SetSlideshowOptions(
+                    static_cast<DESKTOP_SLIDESHOW_OPTIONS>(data.slideshow_options),
+                    data.slideshow_tick);
+                if (FAILED(result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+                if (!color_external) {
+                    COLORREF current_color = 0;
+                    result = wallpaper_->GetBackgroundColor(&current_color);
+                    if (FAILED(result)) {
+                        error_code = hresult_error(result);
+                        return false;
+                    }
+                    if (current_color != data.background_color) {
+                        result = wallpaper_->SetBackgroundColor(data.background_color);
+                        if (FAILED(result)) {
+                            error_code = hresult_error(result);
+                            return false;
+                        }
+                    }
+                }
+                result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
+                if (FAILED(result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+            }
+        } else {
+            for (const auto& original_monitor : data.monitors) {
+                std::wstring current_path;
+                if (!read_monitor_wallpaper(
+                        wallpaper_, original_monitor.monitor_id, current_path, result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+
+                const bool matches_original = same_path(
+                    current_path, original_monitor.wallpaper_path);
+                bool matches_applied = false;
+                if (data.applied_kind == kAppliedSolidColor) {
+                    matches_applied = current_path.empty();
+                } else {
+                    matches_applied = !data.applied_path.empty()
+                        && same_path(current_path, data.applied_path);
+                }
+                if (!matches_applied && !data.applied_confirmed) {
+                    matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                        [&current_path](const std::wstring& owned) {
+                            return same_path(current_path, owned);
+                        });
+                    if (!matches_applied && current_path.empty()) {
+                        COLORREF pending_color = 0;
+                        result = wallpaper_->GetBackgroundColor(&pending_color);
+                        if (FAILED(result)) {
+                            error_code = hresult_error(result);
+                            return false;
+                        }
+                        matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                            [pending_color](COLORREF owned) { return pending_color == owned; });
+                    }
+                }
+                if (!matches_original && !matches_applied) {
+                    external_changes = true;
+                    continue;
+                }
+
+                if (!matches_original && !original_monitor.wallpaper_path.empty()) {
+                    result = wallpaper_->SetWallpaper(
+                        original_monitor.monitor_id.c_str(),
+                        original_monitor.wallpaper_path.c_str());
+                    if (FAILED(result)) {
+                        error_code = hresult_error(result);
+                        return false;
+                    }
+                }
+            }
+
+            COLORREF current_color = 0;
+            result = wallpaper_->GetBackgroundColor(&current_color);
+            if (FAILED(result)) {
+                error_code = hresult_error(result);
+                return false;
+            }
+            bool color_owned = current_color == data.background_color;
+            if (!color_owned) {
+                color_owned = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                    [current_color](COLORREF owned) { return current_color == owned; });
+            }
+            if (color_owned && current_color != data.background_color) {
+                result = wallpaper_->SetBackgroundColor(data.background_color);
+                if (FAILED(result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+            } else if (!color_owned) {
+                external_changes = true;
+            }
+
+            if (!wallpaper_external) {
+                result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
+                if (FAILED(result)) {
+                    error_code = hresult_error(result);
+                    return false;
+                }
+            }
+        }
+
+        error_code = ERROR_SUCCESS;
+        return true;
     } catch (...) {
         error_code = ERROR_NOT_ENOUGH_MEMORY;
         return false;
@@ -1270,77 +1270,77 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
     std::uint32_t rgb) noexcept {
     try {
     if (!wallpaper_ || !recovery_ready_) {
-        return make_status(wallpaper_ ? ipc::WallpaperState::Error
-                                     : ipc::WallpaperState::Unsupported,
-            E_UNEXPECTED, recovery_ready_ ? ERROR_NOT_SUPPORTED : last_error_);
-    }
-    if (external_changes_preserved_) {
-        return make_status(ipc::WallpaperState::ExternalChangesPreserved, S_OK);
-    }
-    if ((rgb & 0xff000000u) != 0) {
-        return make_status(ipc::WallpaperState::Error,
-            E_INVALIDARG, ERROR_INVALID_PARAMETER);
-    }
+            return make_status(wallpaper_ ? ipc::WallpaperState::Error
+                                         : ipc::WallpaperState::Unsupported,
+                E_UNEXPECTED, recovery_ready_ ? ERROR_NOT_SUPPORTED : last_error_);
+        }
+        if (external_changes_preserved_) {
+            return make_status(ipc::WallpaperState::ExternalChangesPreserved, S_OK);
+        }
+        if ((rgb & 0xff000000u) != 0) {
+            return make_status(ipc::WallpaperState::Error,
+                E_INVALIDARG, ERROR_INVALID_PARAMETER);
+        }
 
-    WallpaperJournalData data;
-    DWORD error = ERROR_SUCCESS;
-    if (!load_journal(data, error)) {
-        return make_status(ipc::WallpaperState::Error,
-            HRESULT_FROM_WIN32(error), error);
-    }
-    if (data.active) {
-        bool wallpaper_external = false;
-        bool color_external = false;
-        if (!current_state_is_owned(data, wallpaper_external, color_external, error)) {
+        WallpaperJournalData data;
+        DWORD error = ERROR_SUCCESS;
+        if (!load_journal(data, error)) {
             return make_status(ipc::WallpaperState::Error,
                 HRESULT_FROM_WIN32(error), error);
         }
-        if (wallpaper_external || color_external) {
-            bool preserved = false;
-            if (!restore_snapshot(data, preserved, error) || !clear_journal(error)) {
+        if (data.active) {
+            bool wallpaper_external = false;
+            bool color_external = false;
+            if (!current_state_is_owned(data, wallpaper_external, color_external, error)) {
                 return make_status(ipc::WallpaperState::Error,
                     HRESULT_FROM_WIN32(error), error);
             }
-            external_changes_preserved_ = true;
-            state_ = ipc::WallpaperState::ExternalChangesPreserved;
-            return make_status(state_, S_OK);
+            if (wallpaper_external || color_external) {
+                bool preserved = false;
+                if (!restore_snapshot(data, preserved, error) || !clear_journal(error)) {
+                    return make_status(ipc::WallpaperState::Error,
+                        HRESULT_FROM_WIN32(error), error);
+                }
+                external_changes_preserved_ = true;
+                state_ = ipc::WallpaperState::ExternalChangesPreserved;
+                return make_status(state_, S_OK);
+            }
+        } else if (!capture_original(data, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
         }
-    } else if (!capture_original(data, error)) {
-        return make_status(ipc::WallpaperState::Error,
-            HRESULT_FROM_WIN32(error), error);
-    }
 
-    const COLORREF solid_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
-    if (std::find(data.owned_colors.begin(), data.owned_colors.end(), solid_color)
-        == data.owned_colors.end()) {
-        if (data.owned_colors.size() >= kMaximumOwnedHistory) {
-            data.owned_colors.erase(data.owned_colors.begin());
+        const COLORREF solid_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
+        if (std::find(data.owned_colors.begin(), data.owned_colors.end(), solid_color)
+            == data.owned_colors.end()) {
+            if (data.owned_colors.size() >= kMaximumOwnedHistory) {
+                data.owned_colors.erase(data.owned_colors.begin());
+            }
+            data.owned_colors.push_back(solid_color);
         }
-        data.owned_colors.push_back(solid_color);
-    }
-    data.applied_kind = kAppliedSolidColor;
-    data.applied_color = solid_color;
-    data.applied_path.clear();
-    data.applied_confirmed = false;
-    if (!save_journal(data, error)) {
-        return make_status(ipc::WallpaperState::Error,
-            HRESULT_FROM_WIN32(error), error);
-    }
+        data.applied_kind = kAppliedSolidColor;
+        data.applied_color = solid_color;
+        data.applied_path.clear();
+        data.applied_confirmed = false;
+        if (!save_journal(data, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
+        }
 
-    HRESULT result = wallpaper_->SetBackgroundColor(data.applied_color);
-    if (SUCCEEDED(result)) result = wallpaper_->Enable(FALSE);
-    if (FAILED(result)) {
-        return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
-    }
-    data.applied_confirmed = true;
-    if (!save_journal(data, error)) {
-        return make_status(ipc::WallpaperState::Error,
-            HRESULT_FROM_WIN32(error), error);
-    }
-    state_ = ipc::WallpaperState::SolidColorApplied;
-    external_changes_preserved_ = false;
-    last_error_ = ERROR_SUCCESS;
-    return make_status(state_, S_OK);
+        HRESULT result = wallpaper_->SetBackgroundColor(data.applied_color);
+        if (SUCCEEDED(result)) result = wallpaper_->Enable(FALSE);
+        if (FAILED(result)) {
+            return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
+        }
+        data.applied_confirmed = true;
+        if (!save_journal(data, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
+        }
+        state_ = ipc::WallpaperState::SolidColorApplied;
+        external_changes_preserved_ = false;
+        last_error_ = ERROR_SUCCESS;
+        return make_status(state_, S_OK);
     } catch (...) {
         return make_status(ipc::WallpaperState::Error,
             E_OUTOFMEMORY, ERROR_NOT_ENOUGH_MEMORY);
