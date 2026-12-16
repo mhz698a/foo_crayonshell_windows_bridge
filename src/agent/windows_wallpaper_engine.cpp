@@ -369,6 +369,18 @@ bool read_monitor_wallpaper(IDesktopWallpaper* wallpaper,
 
 } // namespace
 
+bool encode_wallpaper_journal(
+    const WallpaperJournalData& data,
+    std::vector<std::uint8_t>& output) {
+    return serialize_journal(data, output);
+}
+
+bool decode_wallpaper_journal(
+    const std::vector<std::uint8_t>& input,
+    WallpaperJournalData& output) {
+    return deserialize_journal(input, output);
+}
+
 std::filesystem::path default_wallpaper_recovery_journal_path(
     const std::filesystem::path& accent_journal_path) {
     return accent_journal_path.parent_path() / L"wallpaper-recovery.bin";
