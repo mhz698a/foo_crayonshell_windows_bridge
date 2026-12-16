@@ -29,7 +29,7 @@ namespace {
 
 constexpr std::uint32_t kJournalMagic = 0x57504243u; // "CBPW".
 constexpr std::uint32_t kJournalVersion = 1;
-constexpr std::size_t kMaximumJournalBytes = 512u * 1024u;
+constexpr std::size_t kMaximumJournalBytes = 4u * 1024u * 1024u;
 constexpr std::uint32_t kMaximumMonitors = 64;
 constexpr std::uint32_t kMaximumSlideshowItems = 4096;
 constexpr std::uint32_t kMaximumOwnedHistory = 256;
@@ -114,7 +114,8 @@ bool serialize_journal(const WallpaperJournalData& data,
     std::vector<std::uint8_t> payload;
     payload.reserve(4096);
     const std::uint32_t flags = (data.slideshow_configured ? 1u : 0u)
-        | (data.desktop_enabled ? 2u : 0u);
+        | (data.desktop_enabled ? 2u : 0u)
+        | (data.applied_confirmed ? 4u : 0u);
     append_value(payload, flags);
     append_value(payload, data.slideshow_options);
     append_value(payload, data.slideshow_tick);
@@ -181,7 +182,7 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
     std::uint32_t owned_color_count = 0;
 
     if (!take_value(payload, offset, flags)
-        || (flags & ~3u) != 0
+        || (flags & ~7u) != 0
         || !take_value(payload, offset, output.slideshow_options)
         || !take_value(payload, offset, output.slideshow_tick)
         || !take_value(payload, offset, background_color)
@@ -202,6 +203,7 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
     output.active = true;
     output.slideshow_configured = (flags & 1u) != 0;
     output.desktop_enabled = (flags & 2u) != 0;
+    output.applied_confirmed = (flags & 4u) != 0;
     output.background_color = static_cast<COLORREF>(background_color);
     output.position = static_cast<DESKTOP_WALLPAPER_POSITION>(position);
     output.applied_color = static_cast<COLORREF>(applied_color);
@@ -830,14 +832,18 @@ bool WindowsWallpaperEngine::current_state_is_owned(
             }
 
             if (data.applied_kind == kAppliedSolidColor) {
-                // GetWallpaper returns an empty path when no image is displayed.
-                // A non-empty path means somebody re-enabled or replaced the image.
-                if (!current_path.empty()) wallpaper_external = true;
+                // An empty path indicates our solid-color state. The original path
+                // is also valid while the journal is prepared but not yet applied.
+                const bool matches_original = same_path(
+                    current_path, original_monitor.wallpaper_path);
+                const bool matches_solid = current_path.empty();
+                if (!matches_original && !matches_solid) wallpaper_external = true;
                 continue;
             }
 
-            const bool matches_original = !original_monitor.wallpaper_path.empty()
-                && same_path(current_path, original_monitor.wallpaper_path);
+            const bool matches_original = same_path(
+                current_path, original_monitor.wallpaper_path)
+                && !(data.applied_confirmed && original_monitor.wallpaper_path.empty());
             bool matches_applied = !data.applied_path.empty()
                 && same_path(current_path, data.applied_path);
             if (!matches_applied) {
@@ -1222,10 +1228,14 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
         }
         if (std::find(data.owned_paths.begin(), data.owned_paths.end(), native_path)
             == data.owned_paths.end()) {
+            if (data.owned_paths.size() >= kMaximumOwnedHistory) {
+                data.owned_paths.erase(data.owned_paths.begin());
+            }
             data.owned_paths.push_back(native_path);
         }
         data.applied_kind = kAppliedImage;
         data.applied_path = native_path;
+        data.applied_confirmed = false;
         if (!save_journal(data, error)) {
             return make_status(ipc::WallpaperState::Error,
                 HRESULT_FROM_WIN32(error), error);
@@ -1235,6 +1245,11 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
         if (SUCCEEDED(result)) result = wallpaper_->Enable(TRUE);
         if (FAILED(result)) {
             return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
+        }
+        data.applied_confirmed = true;
+        if (!save_journal(data, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
         }
         state_ = ipc::WallpaperState::ImageApplied;
         last_error_ = ERROR_SUCCESS;
@@ -1292,10 +1307,15 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
     const COLORREF solid_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
     if (std::find(data.owned_colors.begin(), data.owned_colors.end(), solid_color)
         == data.owned_colors.end()) {
+        if (data.owned_colors.size() >= kMaximumOwnedHistory) {
+            data.owned_colors.erase(data.owned_colors.begin());
+        }
         data.owned_colors.push_back(solid_color);
     }
     data.applied_kind = kAppliedSolidColor;
     data.applied_color = solid_color;
+    data.applied_path.clear();
+    data.applied_confirmed = false;
     if (!save_journal(data, error)) {
         return make_status(ipc::WallpaperState::Error,
             HRESULT_FROM_WIN32(error), error);
@@ -1305,6 +1325,11 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
     if (SUCCEEDED(result)) result = wallpaper_->Enable(FALSE);
     if (FAILED(result)) {
         return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
+    }
+    data.applied_confirmed = true;
+    if (!save_journal(data, error)) {
+        return make_status(ipc::WallpaperState::Error,
+            HRESULT_FROM_WIN32(error), error);
     }
     state_ = ipc::WallpaperState::SolidColorApplied;
     external_changes_preserved_ = false;
