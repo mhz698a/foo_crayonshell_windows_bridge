@@ -1107,6 +1107,9 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
                                      : ipc::WallpaperState::Unsupported,
             E_UNEXPECTED, recovery_ready_ ? ERROR_NOT_SUPPORTED : last_error_);
     }
+    if (external_changes_preserved_) {
+        return make_status(ipc::WallpaperState::ExternalChangesPreserved, S_OK);
+    }
     if (path.empty() || path.size() > kMaximumStringChars
         || path.find(L'\0') != std::wstring_view::npos) {
         return make_status(ipc::WallpaperState::Error,
@@ -1185,6 +1188,9 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
                                      : ipc::WallpaperState::Unsupported,
             E_UNEXPECTED, recovery_ready_ ? ERROR_NOT_SUPPORTED : last_error_);
     }
+    if (external_changes_preserved_) {
+        return make_status(ipc::WallpaperState::ExternalChangesPreserved, S_OK);
+    }
     if ((rgb & 0xff000000u) != 0) {
         return make_status(ipc::WallpaperState::Error,
             E_INVALIDARG, ERROR_INVALID_PARAMETER);
@@ -1254,8 +1260,14 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::restore() noexcept {
             HRESULT_FROM_WIN32(error), error);
     }
     if (!data.active) {
+        const auto output = make_status(
+            external_changes_preserved_
+                ? ipc::WallpaperState::ExternalChangesPreserved
+                : ipc::WallpaperState::Restored,
+            S_OK);
+        external_changes_preserved_ = false;
         state_ = ipc::WallpaperState::Restored;
-        return make_status(state_, S_OK);
+        return output;
     }
 
     bool external_changes = false;
@@ -1279,6 +1291,8 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::restore() noexcept {
     if (external_changes) {
         output.flags |= ipc::kWallpaperStatusExternalChangesPreserved;
     }
+    external_changes_preserved_ = false;
+    state_ = ipc::WallpaperState::Restored;
     return output;
 }
 
