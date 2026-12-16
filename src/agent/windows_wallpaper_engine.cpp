@@ -1132,6 +1132,9 @@ ipc::WallpaperCapabilitiesPayload WindowsWallpaperEngine::capabilities() noexcep
     }
     output.monitor_count = count;
     if (count > 0) output.flags |= ipc::kWallpaperCapabilityPerMonitor;
+    if (!recovery_ready_ && last_error_ != ERROR_SUCCESS) {
+        output.hresult = static_cast<std::uint32_t>(HRESULT_FROM_WIN32(last_error_));
+    }
     if (recovery_ready_) output.flags |= ipc::kWallpaperCapabilityRecoveryReady;
     if (recovery_ready_) output.flags |= ipc::kWallpaperCapabilitySupported;
     return output;
