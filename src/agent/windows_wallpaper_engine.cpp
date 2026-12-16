@@ -191,8 +191,6 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
         || !take_value(payload, offset, slideshow_count)
         || !take_value(payload, offset, output.applied_kind)
         || !take_value(payload, offset, applied_color)
-        || !take_value(payload, offset, owned_path_count)
-        || !take_value(payload, offset, owned_color_count)
         || monitor_count == 0 || monitor_count > kMaximumMonitors
         || slideshow_count > kMaximumSlideshowItems
         || owned_path_count > kMaximumOwnedHistory
@@ -208,7 +206,14 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
     output.position = static_cast<DESKTOP_WALLPAPER_POSITION>(position);
     output.applied_color = static_cast<COLORREF>(applied_color);
 
-    if (!take_string(payload, offset, output.applied_path)) return false;
+    // Keep this order aligned with serialize_journal(): applied_path is
+    // written before the owned-path and owned-color counters.
+    if (!take_string(payload, offset, output.applied_path)
+        || !take_value(payload, offset, owned_path_count)
+        || !take_value(payload, offset, owned_color_count)
+        || owned_path_count > kMaximumOwnedHistory
+        || owned_color_count > kMaximumOwnedHistory) return false;
+
     output.owned_paths.reserve(owned_path_count);
     for (std::uint32_t i = 0; i < owned_path_count; ++i) {
         std::wstring path;
