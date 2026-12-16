@@ -8,18 +8,31 @@ This repository is intentionally independent from `foo_crayonshell_bridge`, whic
 
 - Windows 11 user Accent Color synchronization.
 - Windows 11 taskbar tint synchronization, isolated from Accent Color.
+- Windows desktop wallpaper image and solid-color synchronization, isolated from Accent Color and Taskbar Tint.
+- Ownership-aware restoration of the original desktop wallpaper, monitor assignments, presentation mode, background color and recoverable slideshow configuration.
 - Recovery of Windows values changed by this feature.
 - Communication between CrayonShell, the foobar2000 component and the Windows helper.
 
 ## Architecture
 
 - **foobar2000 component:** C++ component built for Win32/x86 and x64. It owns the authenticated loopback API and lifecycle coordination.
-- **Windows agent:** separate x64 process. Windows settings and Explorer operations run here, never on foobar2000's UI thread. A private CrayonShell Explorer TAP is loaded only in Explorer for the XAML taskbar background.
+- **Windows agent:** separate x64 process. Windows settings, desktop wallpaper and Explorer operations run here, never on foobar2000's UI thread. Wallpaper uses the Windows COM `IDesktopWallpaper` API; Taskbar Tint uses a private CrayonShell Explorer TAP loaded only in Explorer for the XAML taskbar background.
 - **Shared native contracts:** validated color values and versioned IPC/API contracts.
 - **Tests:** native tests built and executed for Win32 and x64.
 - **Packaging:** multi-architecture `.fb2k-component` containing both component DLLs and the x64 agent payload.
 
-The helper connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The current protocol includes HELLO, PING/PONG, typed Accent Color and Taskbar Tint capability/apply/restore/status messages and graceful shutdown. The helper performs user-scope registry operations and shell notifications. For Taskbar Tint it supervises a separate XAML TAP session in Explorer, verifies the Explorer PID/image/architecture, and restores original XAML brushes when the IPC channel closes.
+The helper connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The current protocol includes HELLO, PING/PONG, typed Accent Color, Taskbar Tint and Wallpaper capability/apply/restore/status messages, plus graceful shutdown. Wallpaper image paths use bounded UTF-16 IPC payloads. The helper performs user-scope registry operations and shell notifications. For Taskbar Tint it supervises a separate XAML TAP session in Explorer, verifies the Explorer PID/image/architecture, and restores original XAML brushes when the IPC channel closes.
+
+Wallpaper uses an independent, protected recovery journal named `wallpaper-recovery.bin` beside the Accent recovery journal. It records the original wallpaper for each monitor, original background color and image-position setting, slideshow items/options exposed by Windows, and the image/color states applied during the active CrayonShell session. The journal is checksummed, written atomically and restricted to the current user and SYSTEM. On helper startup, Wallpaper recovery runs before the helper accepts IPC requests. If Windows reports an external desktop change, the bridge preserves it and does not automatically reclaim wallpaper ownership until the component sends a restore/release request.
+
+The authenticated Wallpaper HTTP endpoints are:
+
+- `GET /api/v1/wallpaper/capabilities`
+- `GET /api/v1/wallpaper/status`
+- `POST /api/v1/wallpaper/apply` with `{"path":"C:\\path\\to\\image.jpg"}` or `{"color":"#RRGGBB"}`
+- `POST /api/v1/wallpaper/restore` with an empty body or `{}`
+
+The Wallpaper provider is separate from Accent Color and Taskbar Tint. This bridge exposes the native operations only; CrayonShell's user-facing enable/disable preference, theme/preset resolution and no-image fallback remain in the CrayonShell application.
 
 ## Build requirements
 
@@ -44,6 +57,15 @@ The workflow stages a pinned foobar2000 SDK revision under `vendor/`. SDK files 
 The package and SHA-256 checksum are written to `dist/`. The package includes `CrayonShell.WindowsEvents.dll` and `register-event-source.ps1` beside both component architectures. The TAP and Windows agent report diagnostic failures through `RegisterEventSourceW` and `ReportEventW`, including subsystem, operation, Win32 status, HRESULT, Explorer PID and context. Run `tools/register-event-source.ps1` once as Administrator to install the message resource under `%ProgramData%` and register the `CrayonShell.WindowsBridge` source in Windows Logs > Application. This one-time setup enables friendly message descriptions; normal component and helper operation does not request elevation. Run the script with `-Unregister` to remove the registration. The package includes an Event Viewer message resource and an optional registration script. Run `tools/register-event-source.ps1` as Administrator once to register the stable `CrayonShell.WindowsBridge` source in Windows Logs > Application. Run it with `-Unregister` to remove the source. The script installs the message table under ProgramData with read access for Event Viewer and write access restricted to Administrators and SYSTEM.
 
 ## Current implementation status
+
+- [x] Wallpaper Engine interface, Windows COM implementation and independent recovery journal added on `feature/windows-wallpaper-engine`.
+- [x] Wallpaper IPC messages and bounded UTF-16 image-path payload added (protocol minor 2).
+- [x] Windows Agent initialization, startup recovery, apply/restore commands and orderly shutdown integration added.
+- [x] AgentProcess Wallpaper commands and helper-restart state handling added.
+- [x] Authenticated HTTP capability/status/apply/restore routes added.
+- [ ] Installed Windows build and interactive desktop behavior not yet confirmed.
+- [ ] CrayonShell Background Auto-Presets and settings integration is tracked separately in `mhz698a/fb2k-CrayonShell#31`.
+
 
 - [x] Stage 1 foundation: project layout, x86/x64 component project, x64 agent project, shared RGB parsing, native test project, CI and package script.
 - [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
