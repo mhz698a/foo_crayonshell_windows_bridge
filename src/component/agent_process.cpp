@@ -34,6 +34,10 @@ const wchar_t* ipc_operation_name(ipc::MessageType type) noexcept {
     switch (type) {
     case ipc::MessageType::Ping: return L"ping";
     case ipc::MessageType::QueryAccentCapabilities: return L"accent.capabilities";
+    case ipc::MessageType::QueryAppearanceCapabilities: return L"appearance.capabilities";
+    case ipc::MessageType::QueryAppearanceStatus: return L"appearance.status";
+    case ipc::MessageType::ApplyAppearance: return L"appearance.apply";
+    case ipc::MessageType::RestoreAppearance: return L"appearance.restore";
     case ipc::MessageType::ApplyAccent: return L"accent.apply";
     case ipc::MessageType::RestoreAccent: return L"accent.restore";
     case ipc::MessageType::QueryTaskbarCapabilities: return L"taskbar.capabilities";
@@ -423,6 +427,27 @@ bool AgentProcess::start(
             return false;
         }
 
+        // Restore the desired system mode before Accent so Custom Color is
+        // replayed against the intended dark appearance.
+        if (has_desired_appearance_) {
+            ipc::AppearanceApplyPayload appearance_request{};
+            appearance_request.mode = desired_appearance_mode_;
+            ipc::AppearanceResultPayload appearance_response{};
+            if (!exchange_locked(
+                    ipc::MessageType::ApplyAppearance,
+                    &appearance_request, sizeof(appearance_request),
+                    ipc::MessageType::AppearanceResult,
+                    &appearance_response, sizeof(appearance_response), error_code)
+                || appearance_response.result != ipc::AppearanceResultCode::Success) {
+                if (error_code == ERROR_SUCCESS) {
+                    error_code = appearance_response.win32_error != ERROR_SUCCESS
+                        ? appearance_response.win32_error : ERROR_INVALID_STATE;
+                }
+                stop_locked();
+                return false;
+            }
+        }
+
         // Native Windows Accent is persistent system personalization and must
         // be re-applied after helper restart regardless of foreground focus.
         if (has_desired_accent_) {
@@ -620,6 +645,57 @@ bool AgentProcess::restore_accent(
     return exchange_locked(
         ipc::MessageType::RestoreAccent, nullptr, 0,
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_appearance_capabilities(
+    ipc::AppearanceCapabilitiesPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryAppearanceCapabilities, nullptr, 0,
+        ipc::MessageType::AppearanceCapabilities,
+        &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_appearance_status(
+    ipc::AppearanceStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryAppearanceStatus, nullptr, 0,
+        ipc::MessageType::AppearanceStatus,
+        &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_appearance(
+    ipc::AppearanceMode mode,
+    ipc::AppearanceResultPayload& output,
+    unsigned long& error_code) noexcept {
+    if (mode != ipc::AppearanceMode::Dark && mode != ipc::AppearanceMode::Light) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    const ipc::AppearanceApplyPayload request{mode};
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool exchanged = exchange_locked(
+        ipc::MessageType::ApplyAppearance, &request, sizeof(request),
+        ipc::MessageType::AppearanceResult, &output, sizeof(output), error_code);
+    if (exchanged && output.result == ipc::AppearanceResultCode::Success) {
+        desired_appearance_mode_ = mode;
+        has_desired_appearance_ = true;
+    }
+    return exchanged;
+}
+
+bool AgentProcess::restore_appearance(
+    ipc::AppearanceResultPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    has_desired_appearance_ = false;
+    desired_appearance_mode_ = ipc::AppearanceMode::Unknown;
+    return exchange_locked(
+        ipc::MessageType::RestoreAppearance, nullptr, 0,
+        ipc::MessageType::AppearanceResult, &output, sizeof(output), error_code);
 }
 
 bool AgentProcess::query_taskbar_capabilities(

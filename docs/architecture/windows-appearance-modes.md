@@ -2,7 +2,7 @@
 
 ## Estado
 
-**Etapa 0 completada — especificación.** Este documento define el subsistema nativo que se implementará en las siguientes etapas. No modifica todavía código C++, IPC, HTTP ni el empaquetado.
+**Etapas 0 y 3 completadas — especificación e implementación nativa.** El motor C++, su journal separado, el protocolo IPC, los endpoints HTTP autenticados y la recuperación del Agent están implementados en este repositorio. La invocación desde el controlador de CrayonShell y la coordinación completa de transiciones con Accent siguen pendientes.
 
 Repositorio: `mhz698a/foo_crayonshell_windows_bridge`.
 
@@ -151,6 +151,6 @@ Ante desconexión inesperada del canal o terminación del host, el helper ejecut
 - [x] Etapa 0 — Contrato de Appearance Engine y separación de propiedad documentados.
 - [x] Etapa 1 — CrayonShell ya guarda la selección de modalidad por tema y conserva las reglas existentes como `custom-color`.
 - [x] Etapa 2 — Migración del proveedor de ajustes de CrayonShell de versión 4 a 5, incluido Settings Backup/Restore.
-- [ ] Etapa 3 — Implementación nativa de Windows Appearance Engine en este repositorio.
+- [x] Etapa 3 — Implementación del motor nativo, journal independiente, IPC 1.3, endpoints HTTP, recuperación previa al HELLO y restauración en Shutdown/desconexión.
 
-La modalidad `windows-light` está guardada, pero el controlador de CrayonShell la mantiene pendiente y libera cualquier sesión Accent anterior. Este Bridge todavía no recibe solicitudes de Appearance. La siguiente etapa global es la Etapa 3: implementar el motor nativo en este repositorio.
+La compilación de Windows y la ejecución de las pruebas todavía no se han confirmado. El controlador de CrayonShell aún no invoca estas rutas; `windows-light` continúa como intención pendiente hasta completar la orquestación de Appearance/Accent.

@@ -206,6 +206,90 @@ std::string wallpaper_status_json(const ipc::WallpaperStatusPayload& status) {
         + (external_changes ? "true" : "false") + "}";
 }
 
+const char* appearance_mode_name(ipc::AppearanceMode mode) noexcept {
+    switch (mode) {
+    case ipc::AppearanceMode::Dark: return "dark";
+    case ipc::AppearanceMode::Light: return "light";
+    case ipc::AppearanceMode::Mixed: return "mixed";
+    default: return "unknown";
+    }
+}
+
+const char* appearance_state_name(ipc::AppearanceState state) noexcept {
+    switch (state) {
+    case ipc::AppearanceState::Unknown: return "unknown";
+    case ipc::AppearanceState::Restored: return "restored";
+    case ipc::AppearanceState::DarkApplied: return "dark-applied";
+    case ipc::AppearanceState::LightApplied: return "light-applied";
+    case ipc::AppearanceState::OwnershipConflict: return "ownership-conflict";
+    case ipc::AppearanceState::RecoveryPending: return "recovery-pending";
+    case ipc::AppearanceState::Unsupported: return "unsupported";
+    case ipc::AppearanceState::Error: return "error";
+    default: return "unknown";
+    }
+}
+
+const char* appearance_result_name(ipc::AppearanceResultCode result) noexcept {
+    switch (result) {
+    case ipc::AppearanceResultCode::Success: return "success";
+    case ipc::AppearanceResultCode::Unsupported: return "unsupported";
+    case ipc::AppearanceResultCode::RegistryReadFailed: return "registry-read-failed";
+    case ipc::AppearanceResultCode::RegistryWriteFailed: return "registry-write-failed";
+    case ipc::AppearanceResultCode::ReadbackMismatch: return "readback-mismatch";
+    case ipc::AppearanceResultCode::NotificationFailed: return "notification-failed";
+    case ipc::AppearanceResultCode::RestoreFailed: return "restore-failed";
+    case ipc::AppearanceResultCode::OwnershipConflict: return "ownership-conflict";
+    case ipc::AppearanceResultCode::RecoveryPending: return "recovery-pending";
+    case ipc::AppearanceResultCode::JournalFailure: return "journal-failure";
+    case ipc::AppearanceResultCode::JournalCorrupt: return "journal-corrupt";
+    default: return "unknown";
+    }
+}
+
+std::string appearance_status_json(const ipc::AppearanceStatusPayload& status) {
+    const bool snapshot_active =
+        (status.flags & ipc::kAppearanceStatusSnapshotActive) != 0;
+    const bool recovery_ready =
+        (status.flags & ipc::kAppearanceStatusRecoveryReady) != 0;
+    const bool external_changes =
+        (status.flags & ipc::kAppearanceStatusOwnershipConflict) != 0;
+    const bool success = status.state != ipc::AppearanceState::Error
+        && status.state != ipc::AppearanceState::RecoveryPending
+        && status.state != ipc::AppearanceState::OwnershipConflict;
+    return std::string("{\"success\":")
+        + (success ? "true" : "false")
+        + ",\"state\":\"" + appearance_state_name(status.state)
+        + "\",\"mode\":\"" + appearance_mode_name(status.mode)
+        + "\",\"win32Error\":" + std::to_string(status.win32_error)
+        + ",\"snapshotActive\":" + (snapshot_active ? "true" : "false")
+        + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
+        + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false")
+        + "}";
+}
+
+std::string appearance_result_json(const ipc::AppearanceResultPayload& result) {
+    const bool snapshot_active =
+        (result.flags & ipc::kAppearanceResultSnapshotActive) != 0;
+    const bool readback_verified =
+        (result.flags & ipc::kAppearanceResultReadbackVerified) != 0;
+    const bool notification_sent =
+        (result.flags & ipc::kAppearanceResultNotificationSent) != 0;
+    const bool external_changes =
+        (result.flags & ipc::kAppearanceResultOwnershipConflict) != 0;
+    const bool success = result.result == ipc::AppearanceResultCode::Success;
+    return std::string("{\"success\":")
+        + (success ? "true" : "false")
+        + ",\"status\":\"" + appearance_result_name(result.result)
+        + "\",\"mode\":\"" + appearance_mode_name(result.mode)
+        + "\",\"win32Error\":" + std::to_string(result.win32_error)
+        + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+        + ",\"snapshotActive\":" + (snapshot_active ? "true" : "false")
+        + ",\"readbackVerified\":" + (readback_verified ? "true" : "false")
+        + ",\"notificationSent\":" + (notification_sent ? "true" : "false")
+        + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false")
+        + "}";
+}
+
 class ForegroundMonitor;
 
 std::atomic<ForegroundMonitor*> g_foreground_monitor{nullptr};
@@ -494,6 +578,102 @@ http::Response handle_request(
         };
     }
 
+
+    if (request.method == "GET" && request.target == "/api/v1/appearance/capabilities") {
+        ipc::AppearanceCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_appearance_capabilities(capabilities, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Appearance capabilities.",
+                error)};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kAppearanceCapabilitySupported) != 0;
+        const bool registry_access =
+            (capabilities.flags & ipc::kAppearanceCapabilityRegistryAccess) != 0;
+        const bool workstation =
+            (capabilities.flags & ipc::kAppearanceCapabilityWorkstation) != 0;
+        const bool recovery_ready =
+            (capabilities.flags & ipc::kAppearanceCapabilityRecoveryReady) != 0;
+        const std::string provider =
+            capabilities.provider == ipc::kAppearanceProviderWindowsRegistryV1
+                ? "windows-registry-v1" : "none";
+        return {
+            200,
+            std::string("{\"success\":true,\"supported\":")
+                + (supported ? "true" : "false")
+                + ",\"provider\":\"" + provider
+                + "\",\"windows\":{\"major\":"
+                + std::to_string(capabilities.windows_major)
+                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+                + ",\"build\":" + std::to_string(capabilities.windows_build)
+                + "},\"workstation\":" + (workstation ? "true" : "false")
+                + ",\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
+                + "}"
+        };
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/appearance/status") {
+        ipc::AppearanceStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_appearance_status(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return the Appearance state.",
+                error)};
+        }
+        const unsigned int http_status =
+            status.state == ipc::AppearanceState::Unsupported
+                || status.state == ipc::AppearanceState::OwnershipConflict ? 409
+            : status.state == ipc::AppearanceState::Error
+                || status.state == ipc::AppearanceState::RecoveryPending ? 503 : 200;
+        return {http_status, appearance_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/appearance/apply") {
+        ipc::AppearanceMode mode = ipc::AppearanceMode::Unknown;
+        if (!parse_appearance_apply_body(request.body, mode)) {
+            return {400, error_json(
+                "INVALID_APPEARANCE_MODE",
+                "Expected exactly a JSON object with mode set to dark or light.")};
+        }
+        ipc::AppearanceResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.apply_appearance(mode, result, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Appearance request.",
+                error)};
+        }
+        const unsigned int http_status =
+            result.result == ipc::AppearanceResultCode::Success ? 200
+            : result.result == ipc::AppearanceResultCode::Unsupported
+                || result.result == ipc::AppearanceResultCode::OwnershipConflict
+                || result.result == ipc::AppearanceResultCode::RecoveryPending ? 409 : 503;
+        return {http_status, appearance_result_json(result)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/appearance/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The Appearance restore endpoint accepts an empty body or {} only.")};
+        }
+        ipc::AppearanceResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_appearance(result, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Appearance restore request.",
+                error)};
+        }
+        const unsigned int http_status =
+            result.result == ipc::AppearanceResultCode::Success ? 200
+            : result.result == ipc::AppearanceResultCode::OwnershipConflict ? 409 : 503;
+        return {http_status, appearance_result_json(result)};
+    }
 
     if (request.method == "GET" && request.target == "/api/v1/taskbar/capabilities") {
         ipc::TaskbarCapabilitiesPayload capabilities{};

@@ -1,11 +1,27 @@
 #pragma once
 
+#include "agent_ipc_protocol.h"
+
 #include <charconv>
 #include <cstdint>
 #include <string_view>
 #include <system_error>
 
 namespace craybridge::windows {
+
+inline bool parse_appearance_apply_body(
+    std::string_view body,
+    ipc::AppearanceMode& mode) noexcept {
+    if (body == R"json({"mode":"dark"})json") {
+        mode = ipc::AppearanceMode::Dark;
+        return true;
+    }
+    if (body == R"json({"mode":"light"})json") {
+        mode = ipc::AppearanceMode::Light;
+        return true;
+    }
+    return false;
+}
 
 inline bool parse_taskbar_apply_body(
     std::string_view body,

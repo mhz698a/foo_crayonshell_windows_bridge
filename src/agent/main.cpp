@@ -17,6 +17,7 @@
 #include "taskbar_tint_engine.h"
 #include "windows_wallpaper_engine.h"
 #include "windows_accent_engine.h"
+#include "windows_appearance_engine.h"
 
 namespace {
 
@@ -135,6 +136,20 @@ int run_agent(
             L"Accent requests remain disabled until the durable recovery journal can be reconciled.");
     }
 
+    WindowsAppearanceNotifier appearance_notifier;
+    WindowsAppearanceJournalStore appearance_journal(
+        default_appearance_recovery_journal_path(journal_path));
+    WindowsAppearanceEngine appearance(
+        registry, appearance_notifier, appearance_journal, detect_windows_version());
+    DWORD appearance_recovery_error = ERROR_SUCCESS;
+    if (!appearance.recover_pending(appearance_recovery_error)) {
+        craybridge::windows::event_log::report(
+            craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"recover-appearance-journal", appearance_recovery_error,
+            HRESULT_FROM_WIN32(appearance_recovery_error), 0,
+            L"Appearance requests remain disabled until the durable recovery journal can be reconciled.");
+    }
+
     TaskbarTintEngine taskbar_tint;
     unsigned long taskbar_start_error = ERROR_SUCCESS;
     const auto helper_directory = executable_directory();
@@ -240,6 +255,47 @@ int run_agent(
         case MessageType::RestoreAccent: {
             const auto result = accent.restore();
             if (!send_message(pipe, MessageType::AccentResult, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::QueryAppearanceCapabilities: {
+            const auto result = appearance.capabilities();
+            if (!send_message(pipe, MessageType::AppearanceCapabilities,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::QueryAppearanceStatus: {
+            const auto result = appearance.status();
+            if (!send_message(pipe, MessageType::AppearanceStatus,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::ApplyAppearance: {
+            ipc::AppearanceApplyPayload payload{};
+            if (!read_all(pipe, &payload, sizeof(payload))) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            const auto result = appearance.apply(payload.mode);
+            if (!send_message(pipe, MessageType::AppearanceResult,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::RestoreAppearance: {
+            const auto result = appearance.restore();
+            if (!send_message(pipe, MessageType::AppearanceResult,
+                    &result, sizeof(result))) {
                 exit_code = kPipeFailureExitCode;
             }
             break;
@@ -381,7 +437,23 @@ int run_agent(
                     L"Wallpaper state could not be restored during orderly shutdown.");
             }
             taskbar_tint.stop();
-            (void)accent.restore();
+            const auto accent_restore = accent.restore();
+            if (accent_restore.result != ipc::AccentResultCode::Success) {
+                craybridge::windows::event_log::report(
+                    craybridge::windows::event_log::Level::Error,
+                    L"WindowsAgent", L"restore-accent-on-shutdown",
+                    accent_restore.win32_error, HRESULT_FROM_WIN32(accent_restore.win32_error),
+                    0, L"Accent restoration did not complete during orderly shutdown.");
+            }
+            const auto appearance_restore = appearance.restore();
+            if (appearance_restore.result != ipc::AppearanceResultCode::Success) {
+                craybridge::windows::event_log::report(
+                    craybridge::windows::event_log::Level::Error,
+                    L"WindowsAgent", L"restore-appearance-on-shutdown",
+                    appearance_restore.win32_error,
+                    HRESULT_FROM_WIN32(appearance_restore.win32_error),
+                    0, L"Appearance restoration did not complete during orderly shutdown.");
+            }
             if (!send_message(pipe, MessageType::Acknowledgement)) {
                 exit_code = kPipeFailureExitCode;
             }
@@ -403,6 +475,7 @@ int run_agent(
         // The Explorer TAP restores its XAML brushes when this channel closes.
         taskbar_tint.stop();
         (void)accent.restore();
+        (void)appearance.restore();
     }
     ::CloseHandle(pipe);
     return exit_code;

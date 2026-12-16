@@ -54,6 +54,20 @@ bool run_agent_ipc_tests() {
         passed = false;
     }
 
+    craybridge::windows::ipc::AppearanceCapabilitiesPayload appearance_capabilities{};
+    if (passed && !agent.query_appearance_capabilities(appearance_capabilities, error)) {
+        std::cerr << "Appearance capabilities IPC failed with Win32 error "
+                  << error << ".\\n";
+        passed = false;
+    }
+
+    craybridge::windows::ipc::AppearanceStatusPayload appearance_status{};
+    if (passed && !agent.query_appearance_status(appearance_status, error)) {
+        std::cerr << "Appearance status IPC failed with Win32 error "
+                  << error << ".\\n";
+        passed = false;
+    }
+
     craybridge::windows::ipc::TaskbarCapabilitiesPayload taskbar_capabilities{};
     if (passed && !agent.query_taskbar_capabilities(taskbar_capabilities, error)) {
         std::cerr << "Taskbar capabilities IPC failed with Win32 error "

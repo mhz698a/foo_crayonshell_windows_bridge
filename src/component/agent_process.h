@@ -32,6 +32,19 @@ public:
     [[nodiscard]] bool query_accent_capabilities(
         ipc::AccentCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_appearance_capabilities(
+        ipc::AppearanceCapabilitiesPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_appearance_status(
+        ipc::AppearanceStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_appearance(
+        ipc::AppearanceMode mode,
+        ipc::AppearanceResultPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool restore_appearance(
+        ipc::AppearanceResultPayload& output,
+        unsigned long& error_code) noexcept;
     [[nodiscard]] bool apply_accent(
         RgbColor color,
         ipc::AccentResultPayload& output,
@@ -92,6 +105,8 @@ private:
     HANDLE process_ = nullptr;
     DWORD process_id_ = 0;
 
+    bool has_desired_appearance_ = false;
+    ipc::AppearanceMode desired_appearance_mode_ = ipc::AppearanceMode::Unknown;
     bool has_desired_accent_ = false;
     RgbColor desired_accent_{};
     bool has_desired_taskbar_ = false;
