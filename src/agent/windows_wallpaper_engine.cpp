@@ -318,7 +318,13 @@ bool read_monitor_wallpaper(IDesktopWallpaper* wallpaper,
     PWSTR path = nullptr;
     result = wallpaper->GetWallpaper(id.c_str(), &path);
     if (result == S_OK || result == S_FALSE) {
-        if (path) output.assign(path);
+        try {
+            if (path) output.assign(path);
+        } catch (...) {
+            if (path) ::CoTaskMemFree(path);
+            result = E_OUTOFMEMORY;
+            return false;
+        }
         if (path) ::CoTaskMemFree(path);
         result = S_OK;
         return true;
@@ -451,6 +457,20 @@ bool WindowsWallpaperEngine::load_journal(
         return false;
     }
 
+    const DWORD profile_attributes = ::GetFileAttributesW(
+        journal_path_.parent_path().parent_path().c_str());
+    const DWORD directory_attributes = ::GetFileAttributesW(
+        journal_path_.parent_path().c_str());
+    if (profile_attributes == INVALID_FILE_ATTRIBUTES
+        || directory_attributes == INVALID_FILE_ATTRIBUTES
+        || !(profile_attributes & FILE_ATTRIBUTE_DIRECTORY)
+        || !(directory_attributes & FILE_ATTRIBUTE_DIRECTORY)
+        || (profile_attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        || (directory_attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        error_code = ERROR_ACCESS_DENIED;
+        return false;
+    }
+
     HANDLE file = ::CreateFileW(
         journal_path_.c_str(), GENERIC_READ | READ_CONTROL,
         FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -496,8 +516,13 @@ bool WindowsWallpaperEngine::load_journal(
     }
     ::CloseHandle(file);
 
-    if (!deserialize_journal(bytes, data)) {
-        error_code = ERROR_INVALID_DATA;
+    try {
+        if (!deserialize_journal(bytes, data)) {
+            error_code = ERROR_INVALID_DATA;
+            return false;
+        }
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
         return false;
     }
     error_code = ERROR_SUCCESS;
@@ -618,6 +643,7 @@ bool WindowsWallpaperEngine::clear_journal(DWORD& error_code) noexcept {
 
 bool WindowsWallpaperEngine::capture_original(
     WallpaperJournalData& data, DWORD& error_code) noexcept {
+    try {
     if (!wallpaper_) {
         error_code = ERROR_NOT_SUPPORTED;
         return false;
@@ -727,12 +753,17 @@ bool WindowsWallpaperEngine::capture_original(
     data.active = true;
     error_code = ERROR_SUCCESS;
     return true;
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
 }
 
 bool WindowsWallpaperEngine::current_state_is_owned(
     const WallpaperJournalData& data,
     bool& external_changes,
     DWORD& error_code) noexcept {
+    try {
     external_changes = false;
     if (!wallpaper_) {
         error_code = ERROR_NOT_SUPPORTED;
@@ -775,12 +806,17 @@ bool WindowsWallpaperEngine::current_state_is_owned(
 
     error_code = ERROR_SUCCESS;
     return true;
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
 }
 
 bool WindowsWallpaperEngine::restore_snapshot(
     const WallpaperJournalData& data,
     bool& external_changes,
     DWORD& error_code) noexcept {
+    try {
     external_changes = false;
     if (!wallpaper_) {
         error_code = ERROR_NOT_SUPPORTED;
@@ -900,6 +936,10 @@ bool WindowsWallpaperEngine::restore_snapshot(
 
     error_code = ERROR_SUCCESS;
     return true;
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
 }
 
 bool WindowsWallpaperEngine::recover_pending(DWORD& error_code) noexcept {
