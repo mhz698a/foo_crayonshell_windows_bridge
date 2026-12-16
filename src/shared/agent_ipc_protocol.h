@@ -7,8 +7,11 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 1;
-inline constexpr std::uint32_t kMaximumPayloadBytes = 64;
+inline constexpr std::uint16_t kProtocolMinor = 2;
+inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
+inline constexpr std::uint32_t kVariablePayloadSize =
+    (std::numeric_limits<std::uint32_t>::max)();
+inline constexpr std::uint32_t kMaximumWallpaperPathChars = 32760;
 
 enum class MessageType : std::uint16_t {
     Hello = 1,
@@ -26,7 +29,14 @@ enum class MessageType : std::uint16_t {
     SetTaskbarTint = 13,
     RestoreTaskbarTint = 14,
     QueryTaskbarStatus = 15,
-    TaskbarStatus = 16
+    TaskbarStatus = 16,
+    QueryWallpaperCapabilities = 17,
+    WallpaperCapabilities = 18,
+    QueryWallpaperStatus = 19,
+    WallpaperStatus = 20,
+    ApplyWallpaperImage = 21,
+    ApplyWallpaperSolidColor = 22,
+    RestoreWallpaper = 23
 };
 
 enum class AccentResultCode : std::uint32_t {
@@ -53,6 +63,16 @@ enum class TaskbarTintState : std::uint32_t {
     Error = 8
 };
 
+enum class WallpaperState : std::uint32_t {
+    Unknown = 0,
+    ImageApplied = 1,
+    SolidColorApplied = 2,
+    Restored = 3,
+    Unsupported = 4,
+    ExternalChangesPreserved = 5,
+    Error = 6
+};
+
 inline constexpr std::uint32_t kAccentProviderNone = 0;
 inline constexpr std::uint32_t kAccentProviderWindows11RegistryV1 = 1;
 
@@ -74,6 +94,12 @@ inline constexpr std::uint32_t kTaskbarCapabilityTapPayloadAvailable = 1u << 3;
 inline constexpr std::uint32_t kTaskbarCapabilityExternalConflict = 1u << 4;
 inline constexpr std::uint32_t kTaskbarCapabilitySupported = 1u << 5;
 inline constexpr std::uint32_t kTaskbarCapabilityWorkstation = 1u << 6;
+
+inline constexpr std::uint32_t kWallpaperCapabilitySupported = 1u << 0;
+inline constexpr std::uint32_t kWallpaperCapabilityRecoveryReady = 1u << 1;
+inline constexpr std::uint32_t kWallpaperCapabilityPerMonitor = 1u << 2;
+inline constexpr std::uint32_t kWallpaperStatusExternalChangesPreserved = 1u << 0;
+inline constexpr std::uint32_t kWallpaperStatusSlideshowCaptured = 1u << 1;
 
 inline constexpr std::uint32_t kAccentResultSnapshotActive = 1u << 0;
 inline constexpr std::uint32_t kAccentResultReadbackVerified = 1u << 1;
@@ -139,6 +165,30 @@ struct TaskbarStatusPayload {
     std::uint32_t taskbar_count = 0;
     std::uint32_t job_id = 0;
 };
+
+struct WallpaperCapabilitiesPayload {
+    std::uint32_t windows_build = 0;
+    std::uint32_t monitor_count = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t hresult = 0;
+};
+
+struct WallpaperStatusPayload {
+    WallpaperState state = WallpaperState::Unknown;
+    std::uint32_t hresult = 0;
+    std::uint32_t win32_error = 0;
+    std::uint32_t monitor_count = 0;
+    std::uint32_t color_rgb = 0;
+    std::uint32_t flags = 0;
+};
+
+struct WallpaperSolidColorPayload {
+    std::uint32_t rgb = 0;
+};
+
+struct WallpaperImageApplyPrefix {
+    std::uint32_t path_chars = 0;
+};
 #pragma pack(pop)
 
 static_assert(sizeof(FrameHeader) == 16);
@@ -148,6 +198,11 @@ static_assert(sizeof(AccentResultPayload) == 24);
 static_assert(sizeof(TaskbarCapabilitiesPayload) == 20);
 static_assert(sizeof(TaskbarApplyPayload) == 8);
 static_assert(sizeof(TaskbarStatusPayload) == 28);
+static_assert(sizeof(WallpaperCapabilitiesPayload) == 16);
+static_assert(sizeof(WallpaperStatusPayload) == 24);
+static_assert(sizeof(WallpaperSolidColorPayload) == 4);
+static_assert(sizeof(WallpaperImageApplyPrefix) == 4);
+static_assert(sizeof(wchar_t) == 2);
 
 inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept {
     switch (type) {
@@ -161,6 +216,9 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
     case MessageType::QueryTaskbarCapabilities:
     case MessageType::RestoreTaskbarTint:
     case MessageType::QueryTaskbarStatus:
+    case MessageType::QueryWallpaperCapabilities:
+    case MessageType::QueryWallpaperStatus:
+    case MessageType::RestoreWallpaper:
         return 0;
     case MessageType::AccentCapabilities:
         return sizeof(AccentCapabilitiesPayload);
@@ -174,9 +232,31 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
         return sizeof(TaskbarApplyPayload);
     case MessageType::TaskbarStatus:
         return sizeof(TaskbarStatusPayload);
+    case MessageType::WallpaperCapabilities:
+        return sizeof(WallpaperCapabilitiesPayload);
+    case MessageType::WallpaperStatus:
+        return sizeof(WallpaperStatusPayload);
+    case MessageType::ApplyWallpaperSolidColor:
+        return sizeof(WallpaperSolidColorPayload);
+    case MessageType::ApplyWallpaperImage:
+        return kVariablePayloadSize;
     default:
         return (std::numeric_limits<std::uint32_t>::max)();
     }
+}
+
+inline constexpr bool is_valid_payload_size(
+    MessageType type, std::uint32_t payload_size) noexcept {
+    if (type == MessageType::ApplyWallpaperImage) {
+        if (payload_size < sizeof(WallpaperImageApplyPrefix) + 2u
+            || payload_size > kMaximumPayloadBytes) return false;
+        const std::uint32_t path_bytes = payload_size - sizeof(WallpaperImageApplyPrefix);
+        return (path_bytes % sizeof(wchar_t)) == 0
+            && (path_bytes / sizeof(wchar_t)) >= 2u
+            && (path_bytes / sizeof(wchar_t)) <= kMaximumWallpaperPathChars + 1u;
+    }
+    return expected_payload_size(type) == payload_size
+        && payload_size <= kMaximumPayloadBytes;
 }
 
 inline constexpr FrameHeader make_frame(
@@ -192,8 +272,7 @@ inline constexpr bool is_valid_frame(const FrameHeader& frame) noexcept {
         && frame.protocol_major == kProtocolMajor
         && frame.protocol_minor <= kProtocolMinor
         && frame.flags == 0
-        && expected_payload_size(frame.type) == frame.payload_size
-        && frame.payload_size <= kMaximumPayloadBytes;
+        && is_valid_payload_size(frame.type, frame.payload_size);
 }
 
 } // namespace craybridge::windows::ipc
