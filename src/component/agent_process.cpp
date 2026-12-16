@@ -716,8 +716,8 @@ bool AgentProcess::apply_wallpaper_image(
         ipc::MessageType::ApplyWallpaperImage, payload.data(),
         static_cast<std::uint32_t>(payload.size()),
         ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
-    if (exchanged
-        && (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+    if (exchanged && (output.state != ipc::WallpaperState::ImageApplied
+        || (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0)) {
         has_desired_wallpaper_ = false;
         desired_wallpaper_path_.clear();
     }
@@ -741,8 +741,8 @@ bool AgentProcess::apply_wallpaper_solid_color(
     const bool exchanged = exchange_locked(
         ipc::MessageType::ApplyWallpaperSolidColor, &payload, sizeof(payload),
         ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
-    if (exchanged
-        && (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+    if (exchanged && (output.state != ipc::WallpaperState::SolidColorApplied
+        || (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0)) {
         has_desired_wallpaper_ = false;
     }
     return exchanged;
