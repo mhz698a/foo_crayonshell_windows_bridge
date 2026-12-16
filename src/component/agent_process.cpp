@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,11 @@ const wchar_t* ipc_operation_name(ipc::MessageType type) noexcept {
     case ipc::MessageType::SetTaskbarTint: return L"taskbar.apply";
     case ipc::MessageType::RestoreTaskbarTint: return L"taskbar.restore";
     case ipc::MessageType::QueryTaskbarStatus: return L"taskbar.status";
+    case ipc::MessageType::QueryWallpaperCapabilities: return L"wallpaper.capabilities";
+    case ipc::MessageType::QueryWallpaperStatus: return L"wallpaper.status";
+    case ipc::MessageType::ApplyWallpaperImage: return L"wallpaper.apply-image";
+    case ipc::MessageType::ApplyWallpaperSolidColor: return L"wallpaper.apply-solid-color";
+    case ipc::MessageType::RestoreWallpaper: return L"wallpaper.restore";
     case ipc::MessageType::Shutdown: return L"shutdown";
     default: return L"unknown";
     }
@@ -228,14 +234,40 @@ bool read_all(HANDLE pipe, void* destination, DWORD size,
     return true;
 }
 
+bool build_wallpaper_image_payload(
+    std::wstring_view path,
+    std::vector<std::uint8_t>& output) noexcept {
+    if (path.empty() || path.size() > ipc::kMaximumWallpaperPathChars
+        || path.find(L'\0') != std::wstring_view::npos) return false;
+    try {
+        const auto path_chars = static_cast<std::uint32_t>(path.size());
+        const std::size_t total = sizeof(ipc::WallpaperImageApplyPrefix)
+            + (path.size() + 1) * sizeof(wchar_t);
+        if (total > ipc::kMaximumPayloadBytes) return false;
+        output.resize(total);
+        const ipc::WallpaperImageApplyPrefix prefix{path_chars};
+        std::memcpy(output.data(), &prefix, sizeof(prefix));
+        std::memcpy(output.data() + sizeof(prefix), path.data(),
+            path.size() * sizeof(wchar_t));
+        const wchar_t terminator = L'\0';
+        std::memcpy(output.data() + sizeof(prefix) + path.size() * sizeof(wchar_t),
+            &terminator, sizeof(terminator));
+        return true;
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+}
+
 bool send_frame(
     HANDLE pipe,
     ipc::MessageType type,
     const void* payload,
     std::uint32_t payload_size,
     unsigned long& error_code) noexcept {
-    if (payload_size != ipc::expected_payload_size(type)
-        || payload_size > ipc::kMaximumPayloadBytes) {
+    if (!ipc::is_valid_payload_size(type, payload_size)
+        || payload_size > ipc::kMaximumPayloadBytes
+        || (payload_size != 0 && !payload)) {
         error_code = ERROR_INVALID_PARAMETER;
         return false;
     }
@@ -420,6 +452,41 @@ bool AgentProcess::start(
                 return false;
             }
         }
+        if (has_desired_wallpaper_) {
+            ipc::WallpaperStatusPayload wallpaper_response{};
+            if (!exchange_locked(
+                    ipc::MessageType::QueryWallpaperStatus, nullptr, 0,
+                    ipc::MessageType::WallpaperStatus, &wallpaper_response,
+                    sizeof(wallpaper_response), error_code)) {
+                stop_locked();
+                return false;
+            }
+            if ((wallpaper_response.flags
+                    & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+                has_desired_wallpaper_ = false;
+                desired_wallpaper_path_.clear();
+            } else if (desired_wallpaper_kind_ == 1) {
+                std::vector<std::uint8_t> payload;
+                if (!build_wallpaper_image_payload(desired_wallpaper_path_, payload)
+                    || !exchange_locked(
+                        ipc::MessageType::ApplyWallpaperImage, payload.data(),
+                        static_cast<std::uint32_t>(payload.size()),
+                        ipc::MessageType::WallpaperStatus, &wallpaper_response,
+                        sizeof(wallpaper_response), error_code)) {
+                    stop_locked();
+                    return false;
+                }
+            } else {
+                const ipc::WallpaperSolidColorPayload payload{desired_wallpaper_rgb_};
+                if (!exchange_locked(
+                        ipc::MessageType::ApplyWallpaperSolidColor, &payload,
+                        sizeof(payload), ipc::MessageType::WallpaperStatus,
+                        &wallpaper_response, sizeof(wallpaper_response), error_code)) {
+                    stop_locked();
+                    return false;
+                }
+            }
+        }
 
         error_code = ERROR_SUCCESS;
         return true;
@@ -442,7 +509,7 @@ bool AgentProcess::exchange_locked(
         error_code = ERROR_NOT_CONNECTED;
         return false;
     }
-    if (request_size != ipc::expected_payload_size(request_type)
+    if (!ipc::is_valid_payload_size(request_type, request_size)
         || response_size != ipc::expected_payload_size(expected_response_type)
         || (request_size != 0 && !request_payload)
         || (response_size != 0 && !response_payload)) {
@@ -599,6 +666,74 @@ bool AgentProcess::query_taskbar_status(
     return exchange_locked(
         ipc::MessageType::QueryTaskbarStatus, nullptr, 0,
         ipc::MessageType::TaskbarStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_wallpaper_capabilities(
+    ipc::WallpaperCapabilitiesPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryWallpaperCapabilities, nullptr, 0,
+        ipc::MessageType::WallpaperCapabilities, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_wallpaper_status(
+    ipc::WallpaperStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryWallpaperStatus, nullptr, 0,
+        ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_wallpaper_image(
+    std::wstring_view path,
+    ipc::WallpaperStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::vector<std::uint8_t> payload;
+    if (!build_wallpaper_image_payload(path, payload)) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    desired_wallpaper_kind_ = 1;
+    desired_wallpaper_path_.assign(path);
+    has_desired_wallpaper_ = true;
+    return exchange_locked(
+        ipc::MessageType::ApplyWallpaperImage, payload.data(),
+        static_cast<std::uint32_t>(payload.size()),
+        ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_wallpaper_solid_color(
+    std::uint32_t rgb,
+    ipc::WallpaperStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    if ((rgb & 0xff000000u) != 0) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    const ipc::WallpaperSolidColorPayload payload{rgb};
+    std::lock_guard<std::mutex> lock(mutex_);
+    desired_wallpaper_kind_ = 2;
+    desired_wallpaper_rgb_ = rgb;
+    desired_wallpaper_path_.clear();
+    has_desired_wallpaper_ = true;
+    return exchange_locked(
+        ipc::MessageType::ApplyWallpaperSolidColor, &payload, sizeof(payload),
+        ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::restore_wallpaper(
+    ipc::WallpaperStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    has_desired_wallpaper_ = false;
+    desired_wallpaper_path_.clear();
+    desired_wallpaper_kind_ = 0;
+    return exchange_locked(
+        ipc::MessageType::RestoreWallpaper, nullptr, 0,
+        ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
 }
 
 void AgentProcess::stop_locked(bool graceful) noexcept {
