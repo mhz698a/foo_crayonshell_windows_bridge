@@ -110,7 +110,7 @@ inline bool parse_wallpaper_image_body(
 
         for (std::size_t offset = 0; offset < json_text.size();) {
             const unsigned char ch = static_cast<unsigned char>(json_text[offset++]);
-            if (ch < 0x20u) return false;
+            if (ch < 0x20u || ch == '"') return false;
             if (ch != '\\') {
                 utf8.push_back(static_cast<char>(ch));
                 continue;
