@@ -821,18 +821,6 @@ bool WindowsWallpaperEngine::current_state_is_owned(
         }
         if (current_position != data.position) wallpaper_external = true;
 
-        DESKTOP_SLIDESHOW_STATE current_slideshow_state{};
-        result = wallpaper_->GetStatus(&current_slideshow_state);
-        if (FAILED(result)) {
-            error_code = hresult_error(result);
-            return false;
-        }
-        if ((current_slideshow_state & DSS_SLIDESHOW) != 0) {
-            // Wallpaper Engine never creates or enables a slideshow.
-            // An active slideshow while a static image/color is owned is external.
-            wallpaper_external = true;
-        }
-
         for (const auto& original_monitor : data.monitors) {
             std::wstring current_path;
             if (!read_monitor_wallpaper(
@@ -848,8 +836,8 @@ bool WindowsWallpaperEngine::current_state_is_owned(
                 continue;
             }
 
-            const bool matches_original = same_path(
-                current_path, original_monitor.wallpaper_path);
+            const bool matches_original = !original_monitor.wallpaper_path.empty()
+                && same_path(current_path, original_monitor.wallpaper_path);
             bool matches_applied = !data.applied_path.empty()
                 && same_path(current_path, data.applied_path);
             if (!matches_applied) {
