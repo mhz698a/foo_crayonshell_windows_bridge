@@ -60,4 +60,144 @@ inline bool parse_taskbar_apply_body(
     return true;
 }
 
+
+inline bool parse_wallpaper_image_body(
+    std::string_view body,
+    std::wstring& path) noexcept {
+    constexpr std::string_view prefix = "{\"path\":\"";
+    constexpr std::string_view suffix = "\"}";
+    if (!body.starts_with(prefix) || body.size() < prefix.size() + suffix.size()
+        || body.substr(body.size() - suffix.size()) != suffix) return false;
+
+    const auto json_text = body.substr(prefix.size(),
+        body.size() - prefix.size() - suffix.size());
+    std::string utf8;
+    try {
+        utf8.reserve(json_text.size());
+        const auto append_codepoint = [&utf8](std::uint32_t codepoint) {
+            if (codepoint <= 0x7fu) {
+                utf8.push_back(static_cast<char>(codepoint));
+            } else if (codepoint <= 0x7ffu) {
+                utf8.push_back(static_cast<char>(0xc0u | (codepoint >> 6)));
+                utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3fu)));
+            } else if (codepoint <= 0xffffu) {
+                utf8.push_back(static_cast<char>(0xe0u | (codepoint >> 12)));
+                utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3fu)));
+                utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3fu)));
+            } else {
+                utf8.push_back(static_cast<char>(0xf0u | (codepoint >> 18)));
+                utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3fu)));
+                utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3fu)));
+                utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3fu)));
+            }
+        };
+        const auto hex_value = [](char ch) noexcept -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            return -1;
+        };
+        const auto parse_hex4 = [&](std::size_t& offset, std::uint32_t& value) {
+            if (offset + 4 > json_text.size()) return false;
+            value = 0;
+            for (int index = 0; index < 4; ++index) {
+                const int nibble = hex_value(json_text[offset++]);
+                if (nibble < 0) return false;
+                value = (value << 4) | static_cast<std::uint32_t>(nibble);
+            }
+            return true;
+        };
+
+        for (std::size_t offset = 0; offset < json_text.size();) {
+            const unsigned char ch = static_cast<unsigned char>(json_text[offset++]);
+            if (ch < 0x20u) return false;
+            if (ch != '\\\\') {
+                utf8.push_back(static_cast<char>(ch));
+                continue;
+            }
+            if (offset >= json_text.size()) return false;
+            const char escaped = json_text[offset++];
+            switch (escaped) {
+            case '"': utf8.push_back('"'); break;
+            case '\\\\': utf8.push_back('\\\\'); break;
+            case '/': utf8.push_back('/'); break;
+            case 'b': utf8.push_back('\\b'); break;
+            case 'f': utf8.push_back('\\f'); break;
+            case 'n': utf8.push_back('\\n'); break;
+            case 'r': utf8.push_back('\\r'); break;
+            case 't': utf8.push_back('\\t'); break;
+            case 'u': {
+                std::uint32_t codepoint = 0;
+                if (!parse_hex4(offset, codepoint)) return false;
+                if (codepoint >= 0xd800u && codepoint <= 0xdbffu) {
+                    if (offset + 2 > json_text.size()
+                        || json_text[offset] != '\\\\'
+                        || json_text[offset + 1] != 'u') return false;
+                    offset += 2;
+                    std::uint32_t low = 0;
+                    if (!parse_hex4(offset, low) || low < 0xdc00u || low > 0xdfffu) return false;
+                    codepoint = 0x10000u + ((codepoint - 0xd800u) << 10)
+                        + (low - 0xdc00u);
+                } else if (codepoint >= 0xdc00u && codepoint <= 0xdfffu) {
+                    return false;
+                }
+                append_codepoint(codepoint);
+                break;
+            }
+            default: return false;
+            }
+        }
+    } catch (...) {
+        return false;
+    }
+
+    if (utf8.empty()) return false;
+    const int wide_length = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+        static_cast<int>(utf8.size()), nullptr, 0);
+    if (wide_length <= 0) return false;
+    try {
+        path.resize(static_cast<std::size_t>(wide_length));
+    } catch (...) {
+        return false;
+    }
+    if (::MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+            static_cast<int>(utf8.size()), path.data(), wide_length) != wide_length) {
+        path.clear();
+        return false;
+    }
+
+    const bool drive_path = path.size() >= 3
+        && ((path[0] >= L'a' && path[0] <= L'z')
+            || (path[0] >= L'A' && path[0] <= L'Z'))
+        && path[1] == L':' && (path[2] == L'\\\\' || path[2] == L'/');
+    const bool unc_path = path.size() >= 5
+        && path[0] == L'\\\\' && path[1] == L'\\\\'
+        && path[2] != L'\\\\' && path[2] != L'/';
+    return drive_path || unc_path;
+}
+
+inline bool parse_wallpaper_color_body(
+    std::string_view body,
+    std::uint32_t& rgb) noexcept {
+    constexpr std::string_view prefix = "{\"color\":\"#";
+    constexpr std::string_view suffix = "\"}";
+    if (body.size() != prefix.size() + 6 + suffix.size()
+        || body.substr(0, prefix.size()) != prefix
+        || body.substr(body.size() - suffix.size()) != suffix) return false;
+
+    std::uint32_t parsed = 0;
+    for (const char digit : body.substr(prefix.size(), 6)) {
+        std::uint32_t nibble = 0;
+        if (digit >= '0' && digit <= '9') nibble = static_cast<std::uint32_t>(digit - '0');
+        else if (digit >= 'a' && digit <= 'f') nibble = static_cast<std::uint32_t>(digit - 'a' + 10);
+        else if (digit >= 'A' && digit <= 'F') nibble = static_cast<std::uint32_t>(digit - 'A' + 10);
+        else return false;
+        parsed = (parsed << 4) | nibble;
+    }
+    rgb = parsed;
+    return true;
+}
+
 } // namespace craybridge::windows
