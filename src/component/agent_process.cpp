@@ -681,9 +681,15 @@ bool AgentProcess::query_wallpaper_status(
     ipc::WallpaperStatusPayload& output,
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    return exchange_locked(
+    const bool exchanged = exchange_locked(
         ipc::MessageType::QueryWallpaperStatus, nullptr, 0,
         ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+    if (exchanged
+        && (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+        has_desired_wallpaper_ = false;
+        desired_wallpaper_path_.clear();
+    }
+    return exchanged;
 }
 
 bool AgentProcess::apply_wallpaper_image(
@@ -691,18 +697,31 @@ bool AgentProcess::apply_wallpaper_image(
     ipc::WallpaperStatusPayload& output,
     unsigned long& error_code) noexcept {
     std::vector<std::uint8_t> payload;
+    std::wstring desired_path;
     if (!build_wallpaper_image_payload(path, payload)) {
         error_code = ERROR_INVALID_PARAMETER;
         return false;
     }
+    try {
+        desired_path.assign(path);
+    } catch (...) {
+        error_code = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     desired_wallpaper_kind_ = 1;
-    desired_wallpaper_path_.assign(path);
+    desired_wallpaper_path_ = std::move(desired_path);
     has_desired_wallpaper_ = true;
-    return exchange_locked(
+    const bool exchanged = exchange_locked(
         ipc::MessageType::ApplyWallpaperImage, payload.data(),
         static_cast<std::uint32_t>(payload.size()),
         ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+    if (exchanged
+        && (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+        has_desired_wallpaper_ = false;
+        desired_wallpaper_path_.clear();
+    }
+    return exchanged;
 }
 
 bool AgentProcess::apply_wallpaper_solid_color(
@@ -719,9 +738,14 @@ bool AgentProcess::apply_wallpaper_solid_color(
     desired_wallpaper_rgb_ = rgb;
     desired_wallpaper_path_.clear();
     has_desired_wallpaper_ = true;
-    return exchange_locked(
+    const bool exchanged = exchange_locked(
         ipc::MessageType::ApplyWallpaperSolidColor, &payload, sizeof(payload),
         ipc::MessageType::WallpaperStatus, &output, sizeof(output), error_code);
+    if (exchanged
+        && (output.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0) {
+        has_desired_wallpaper_ = false;
+    }
+    return exchanged;
 }
 
 bool AgentProcess::restore_wallpaper(
