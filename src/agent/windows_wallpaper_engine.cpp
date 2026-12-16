@@ -746,14 +746,6 @@ bool WindowsWallpaperEngine::current_state_is_owned(
         return false;
     }
 
-    DESKTOP_WALLPAPER_POSITION current_position = DWPOS_FILL;
-    result = wallpaper_->GetPosition(&current_position);
-    if (FAILED(result)) {
-        error_code = hresult_error(result);
-        return false;
-    }
-    if (current_position != data.position) external_changes = true;
-
     for (const auto& original_monitor : data.monitors) {
         std::wstring current_path;
         if (!read_monitor_wallpaper(
@@ -1008,30 +1000,26 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::status() noexcept {
             HRESULT_FROM_WIN32(last_error_), last_error_);
     }
 
-    UINT count = 0;
-    HRESULT result = wallpaper_->GetMonitorDevicePathCount(&count);
-    if (FAILED(result)) {
-        return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
+    WallpaperJournalData data;
+    DWORD error = ERROR_SUCCESS;
+    if (!load_journal(data, error)) {
+        return make_status(ipc::WallpaperState::Error,
+            HRESULT_FROM_WIN32(error), error);
     }
 
-    bool any_image = false;
-    for (UINT index = 0; index < count; ++index) {
-        PWSTR monitor_id = nullptr;
-        result = wallpaper_->GetMonitorDevicePathAt(index, &monitor_id);
-        if (FAILED(result) || !monitor_id) {
-            if (monitor_id) ::CoTaskMemFree(monitor_id);
-            return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
+    if (data.active) {
+        bool external_changes = false;
+        if (!current_state_is_owned(data, external_changes, error)) {
+            return make_status(ipc::WallpaperState::Error,
+                HRESULT_FROM_WIN32(error), error);
         }
-        std::wstring path;
-        const bool read = read_monitor_wallpaper(wallpaper_, monitor_id, path, result);
-        ::CoTaskMemFree(monitor_id);
-        if (!read) return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
-        if (!path.empty()) any_image = true;
+        if (external_changes) {
+            external_changes_preserved_ = true;
+            state_ = ipc::WallpaperState::ExternalChangesPreserved;
+        }
     }
 
-    return make_status(any_image
-        ? ipc::WallpaperState::ImageApplied
-        : ipc::WallpaperState::SolidColorApplied, S_OK);
+    return make_status(state_, S_OK);
 }
 
 ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
