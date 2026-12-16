@@ -832,6 +832,12 @@ bool WindowsWallpaperEngine::capture_original(
                 bool matches_applied = false;
                 if (data.applied_kind == kAppliedSolidColor) {
                     matches_applied = current_path.empty();
+                    if (!matches_applied && !data.applied_confirmed) {
+                        matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                            [&current_path](const std::wstring& owned) {
+                                return same_path(current_path, owned);
+                            });
+                    }
                 } else {
                     matches_applied = !data.applied_path.empty()
                         && same_path(current_path, data.applied_path);
