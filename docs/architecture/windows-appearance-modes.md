@@ -146,6 +146,11 @@ Ante desconexión inesperada del canal o terminación del host, el helper ejecut
 9. El motor no invoca Taskbar Tint ni introduce RGB.
 10. Todas las operaciones quedan aisladas del hilo de interfaz.
 
-## Etapa siguiente
+## Estado y siguiente integración
 
-**Etapa 1 — Administrador de presets en CrayonShell.** El primer cambio funcional será el selector de modalidad por tema y la presentación condicional del editor hexadecimal. El contrato nativo queda documentado, pero no se implementará todavía en esta etapa.
+- [x] Etapa 0 — Contrato de Appearance Engine y separación de propiedad documentados.
+- [x] Etapa 1 — CrayonShell ya guarda la selección de modalidad por tema y conserva las reglas existentes como `custom-color`.
+- [ ] Etapa 2 — Migración formal del esquema de ajustes en CrayonShell.
+- [ ] Etapa 3 — Implementación nativa de Windows Appearance Engine en este repositorio.
+
+La modalidad `windows-light` está guardada, pero el controlador de CrayonShell la mantiene pendiente y libera cualquier sesión Accent anterior. Este Bridge todavía no recibe solicitudes de Appearance. La siguiente etapa global es la Etapa 2 de CrayonShell; la implementación nativa comenzará en la Etapa 3 de este repositorio.
