@@ -1,0 +1,151 @@
+# Windows Appearance Engine — contrato de arquitectura
+
+## Estado
+
+**Etapa 0 completada — especificación.** Este documento define el subsistema nativo que se implementará en las siguientes etapas. No modifica todavía código C++, IPC, HTTP ni el empaquetado.
+
+Repositorio: `mhz698a/foo_crayonshell_windows_bridge`.
+
+Documento funcional principal: [Windows Appearance Modes — CrayonShell](https://github.com/mhz698a/fb2k-CrayonShell/blob/feature/windows-appearance-modes-stage0/docs/windows-color-auto-presets/windows-appearance-modes-plan.md).
+
+## Responsabilidad
+
+Añadir un motor nativo independiente que permita administrar el modo claro/oscuro de Windows para el usuario actual y recuperar exactamente el estado anterior al finalizar la sesión de CrayonShell.
+
+El motor no controla colores Accent ni superficies XAML. Esa responsabilidad permanece en los motores existentes.
+
+## Propiedad de los valores
+
+El motor administrará exclusivamente estos valores:
+
+- Key: `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+- `AppsUseLightTheme` — REG_DWORD: `0` oscuro, `1` claro.
+- `SystemUsesLightTheme` — REG_DWORD: `0` oscuro, `1` claro.
+
+Ambos se establecen al mismo valor para cada modalidad. Se conservan como entradas separadas porque el usuario puede tener valores originales distintos.
+
+El motor debe soportar valores ausentes. La instantánea original conserva existencia, tipo y bytes; restaurar una entrada originalmente ausente significa eliminar el valor creado por CrayonShell, no escribir un DWORD supuesto.
+
+Las claves y nombres de valor son constantes nativas allowlisted. El protocolo no recibe rutas ni nombres arbitrarios desde CrayonShell.
+
+## Modalidades
+
+### Dark
+
+- Escribe `AppsUseLightTheme=0`.
+- Escribe `SystemUsesLightTheme=0`.
+- Notifica al shell/aplicaciones mediante el mecanismo validado para Windows.
+- Verifica lectura posterior y resultado efectivo cuando exista una señal fiable.
+
+### Light
+
+- Escribe `AppsUseLightTheme=1`.
+- Escribe `SystemUsesLightTheme=1`.
+- Notifica al shell/aplicaciones mediante el mecanismo validado para Windows.
+- Verifica lectura posterior y resultado efectivo cuando exista una señal fiable.
+
+Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. El modo Light debe permitir que Windows renderice su barra clara nativa; no se pinta un Brush ni se envía un RGB.
+
+## No solapamiento con Windows Accent Engine
+
+El Accent Engine existente conserva la propiedad de los valores relacionados con color Accent, incluyendo:
+
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\ColorPrevalence`
+
+Este valor controla el uso del Accent en Inicio/barra de tareas y ya forma parte del journal de Accent.
+
+El valor:
+
+`HKCU\Software\Microsoft\Windows\DWM\ColorPrevalence`
+
+controla la preferencia independiente de color Accent en barras de título/bordes. Está expresamente excluido. Appearance y Accent no deben escribirlo.
+
+No crear un segundo journal ni un segundo mecanismo de propiedad para `ColorPrevalence`.
+
+## Journal y restauración
+
+Archivo previsto: `appearance-recovery.bin`, ubicado en el directorio protegido del perfil del Bridge.
+
+El journal debe ser:
+- Versionado, acotado y validado estrictamente.
+- Escrito atómicamente y protegido con ACL del usuario actual y LocalSystem.
+- Capaz de guardar el valor original exacto y el último dato aplicado para las dos entradas.
+- Repetible tras fallos parciales.
+- Conservado hasta que restauración y verificación concluyan.
+
+La restauración compara el valor actual con el último valor escrito por CrayonShell. Solo si coinciden devuelve el dato original o elimina el valor cuando originalmente no existía. Si no coinciden, conserva la modificación externa, reporta conflicto y mantiene suficiente información para reconciliar la sesión sin sobrescribir al usuario.
+
+Durante una sesión activa, cambiar de Dark a Light o de Light a Dark actualiza el estado esperado, pero conserva la primera instantánea original. No se captura como original un valor que CrayonShell ya haya escrito.
+
+## Contrato de transición con Accent
+
+CrayonShell coordina los dos motores en serie:
+
+- **Custom color:** Appearance aplica Dark y, después de confirmarlo, Accent aplica el color y activa su preferencia de Inicio/barra.
+- **Windows light:** Accent restaura/libera su sesión y, después de confirmarlo, Appearance aplica Light.
+- **Default / sin regla / opt-out:** Accent restaura primero; Appearance restaura después.
+- **Cambio de modalidad:** se conserva la instantánea original de Appearance durante toda la sesión; Accent se restaura o aplica según la modalidad de destino.
+
+No se permite una aplicación nueva mientras exista una restauración anterior sin confirmar. Si una fase falla, se devuelve un estado explícito y los journals permanecen disponibles para recuperación.
+
+## IPC y HTTP
+
+Añadir operaciones tipadas al protocolo existente, con versión compatible y tamaños fijos/validados:
+
+- Consultar capacidades de Appearance.
+- Consultar estado actual y estado de recuperación.
+- Aplicar `Dark` o `Light`.
+- Restaurar Appearance.
+
+La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos.
+
+La operación debe diferenciar:
+- Aplicación confirmada.
+- Restauración completada.
+- Operación pendiente.
+- Conflicto de propiedad.
+- Entorno no compatible.
+- Fallo de lectura/escritura/notificación/verificación.
+- Journal dañado o recuperación pendiente.
+
+Las tareas de Registro y notificación se ejecutan en Windows Agent, nunca en el hilo de interfaz de foobar2000.
+
+## Ciclo de vida del helper
+
+La recuperación de Appearance se ejecuta durante el arranque del Agent, antes de completar el handshake que habilita nuevas peticiones.
+
+En Shutdown ordenado:
+1. Restaurar Wallpaper mediante su motor.
+2. Detener/restaurar Taskbar Tint legacy si existiera una sesión activa.
+3. Restaurar Accent.
+4. Restaurar Appearance.
+5. Confirmar Shutdown únicamente después de procesar las restauraciones; si alguna falla, dejar su journal y reportar el error.
+
+Ante desconexión inesperada del canal o terminación del host, el helper ejecuta la misma reconciliación de Accent y Appearance. En el siguiente inicio vuelve a revisar journals antes de aceptar aplicaciones.
+
+## Seguridad y compatibilidad
+
+- HKCU únicamente; sin elevación.
+- Allowlist fija de dos valores.
+- No aceptar rutas de Registro ni parámetros arbitrarios del frontend.
+- Mantener la API loopback autenticada, Named Pipe protegido y límites de workers/colas.
+- No bloquear el hilo de foobar2000.
+- Mantener el comportamiento del Bridge de archivos completamente independiente.
+- No asumir que la escritura del Registro por sí sola actualiza toda la interfaz; la etapa de implementación debe validar la notificación de Windows y el refresco real en las versiones objetivo.
+
+## Criterios de aceptación del motor
+
+1. Dark establece ambas preferencias en 0 y Light ambas en 1.
+2. Cada valor recupera su tipo, bytes y existencia originales.
+3. Una edición posterior del usuario no se sobrescribe durante Restore.
+4. Transiciones Dark/Light conservan la instantánea original de la sesión.
+5. Restore repetido no causa daños ni pierde el journal ante un fallo parcial.
+6. El Agent recupera antes de aceptar nuevas aplicaciones.
+7. Shutdown ordenado y desconexión del host restauran Appearance y Accent.
+8. No se modifica DWM ColorPrevalence.
+9. El motor no invoca Taskbar Tint ni introduce RGB.
+10. Todas las operaciones quedan aisladas del hilo de interfaz.
+
+## Etapa siguiente
+
+**Etapa 1 — Administrador de presets en CrayonShell.** El primer cambio funcional será el selector de modalidad por tema y la presentación condicional del editor hexadecimal. El contrato nativo queda documentado, pero no se implementará todavía en esta etapa.
