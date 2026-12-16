@@ -114,7 +114,7 @@ bool serialize_journal(const WallpaperJournalData& data,
     std::vector<std::uint8_t> payload;
     payload.reserve(4096);
     const std::uint32_t flags = (data.slideshow_configured ? 1u : 0u)
-        | (data.slideshow_enabled ? 2u : 0u);
+        | (data.desktop_enabled ? 2u : 0u);
     append_value(payload, flags);
     append_value(payload, data.slideshow_options);
     append_value(payload, data.slideshow_tick);
@@ -201,7 +201,7 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
 
     output.active = true;
     output.slideshow_configured = (flags & 1u) != 0;
-    output.slideshow_enabled = (flags & 2u) != 0;
+    output.desktop_enabled = (flags & 2u) != 0;
     output.background_color = static_cast<COLORREF>(background_color);
     output.position = static_cast<DESKTOP_WALLPAPER_POSITION>(position);
     output.applied_color = static_cast<COLORREF>(applied_color);
@@ -702,7 +702,7 @@ bool WindowsWallpaperEngine::capture_original(
         return false;
     }
     data.slideshow_configured = (slideshow_state & DSS_SLIDESHOW) != 0;
-    data.slideshow_enabled = (slideshow_state & DSS_ENABLED) != 0;
+    data.desktop_enabled = (slideshow_state & DSS_ENABLED) != 0;
 
     if (data.slideshow_configured) {
         IShellItemArray* items = nullptr;
@@ -777,6 +777,13 @@ bool WindowsWallpaperEngine::capture_original(
         data.monitors.push_back(std::move(monitor));
     }
 
+    if (!data.slideshow_configured) {
+        data.desktop_enabled = std::any_of(data.monitors.begin(), data.monitors.end(),
+            [](const WallpaperMonitorSnapshot& monitor) {
+                return !monitor.wallpaper_path.empty();
+            });
+    }
+
     data.active = true;
     error_code = ERROR_SUCCESS;
     return true;
@@ -806,22 +813,19 @@ bool WindowsWallpaperEngine::current_state_is_owned(
             return false;
         }
 
-        DESKTOP_SLIDESHOW_STATE current_desktop_state{};
-        result = wallpaper_->GetStatus(&current_desktop_state);
-        if (FAILED(result)) {
-            error_code = hresult_error(result);
-            return false;
-        }
-        const bool wallpaper_enabled = (current_desktop_state & DSS_ENABLED) != 0;
-        const bool expected_enabled = data.applied_kind == kAppliedImage;
-        if (wallpaper_enabled != expected_enabled) wallpaper_external = true;
-
         for (const auto& original_monitor : data.monitors) {
             std::wstring current_path;
             if (!read_monitor_wallpaper(
                     wallpaper_, original_monitor.monitor_id, current_path, result)) {
                 error_code = hresult_error(result);
                 return false;
+            }
+
+            if (data.applied_kind == kAppliedSolidColor) {
+                // GetWallpaper returns an empty path when no image is displayed.
+                // A non-empty path means somebody re-enabled or replaced the image.
+                if (!current_path.empty()) wallpaper_external = true;
+                continue;
             }
 
             const bool matches_original = same_path(
@@ -942,7 +946,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
                     }
                 }
             }
-            result = wallpaper_->Enable(data.slideshow_enabled ? TRUE : FALSE);
+            result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
             if (FAILED(result)) {
                 error_code = hresult_error(result);
                 return false;
@@ -957,15 +961,21 @@ bool WindowsWallpaperEngine::restore_snapshot(
                 return false;
             }
 
-            const bool matches_original = same_path(
+            bool matches_original = same_path(
                 current_path, original_monitor.wallpaper_path);
-            bool matches_applied = !data.applied_path.empty()
-                && same_path(current_path, data.applied_path);
-            if (!matches_applied) {
-                matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
-                    [&current_path](const std::wstring& owned) {
-                        return same_path(current_path, owned);
-                    });
+            bool matches_applied = false;
+            if (data.applied_kind == kAppliedSolidColor) {
+                matches_applied = current_path.empty();
+                matches_original = matches_applied;
+            } else {
+                matches_applied = !data.applied_path.empty()
+                    && same_path(current_path, data.applied_path);
+                if (!matches_applied) {
+                    matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                        [&current_path](const std::wstring& owned) {
+                            return same_path(current_path, owned);
+                        });
+                }
             }
             if (!matches_original && !matches_applied) {
                 external_changes = true;
@@ -1005,7 +1015,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
         }
 
         if (!wallpaper_external) {
-            result = wallpaper_->Enable(data.slideshow_enabled ? TRUE : FALSE);
+            result = wallpaper_->Enable(data.desktop_enabled ? TRUE : FALSE);
             if (FAILED(result)) {
                 error_code = hresult_error(result);
                 return false;
