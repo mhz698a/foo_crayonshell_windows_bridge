@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cwctype>
+#include <stdexcept>
 #include <limits>
 #include <string>
 #include <utility>
@@ -744,6 +746,14 @@ bool WindowsWallpaperEngine::current_state_is_owned(
         return false;
     }
 
+    DESKTOP_WALLPAPER_POSITION current_position = DWPOS_FILL;
+    result = wallpaper_->GetPosition(&current_position);
+    if (FAILED(result)) {
+        error_code = hresult_error(result);
+        return false;
+    }
+    if (current_position != data.position) external_changes = true;
+
     for (const auto& original_monitor : data.monitors) {
         std::wstring current_path;
         if (!read_monitor_wallpaper(
@@ -754,7 +764,7 @@ bool WindowsWallpaperEngine::current_state_is_owned(
 
         const bool matches_original = same_path(
             current_path, original_monitor.wallpaper_path);
-        const bool matches_applied = data.applied_kind == kAppliedImage
+        const bool matches_applied = !data.applied_path.empty()
             && same_path(current_path, data.applied_path);
         if (!matches_original && !matches_applied) {
             external_changes = true;
@@ -849,7 +859,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
 
             const bool matches_original = same_path(
                 current_path, original_monitor.wallpaper_path);
-            const bool matches_applied = data.applied_kind == kAppliedImage
+            const bool matches_applied = !data.applied_path.empty()
                 && same_path(current_path, data.applied_path);
             if (!matches_original && !matches_applied) {
                 external_changes = true;
@@ -888,11 +898,6 @@ bool WindowsWallpaperEngine::restore_snapshot(
         }
 
         if (!ownership_conflict) {
-            result = wallpaper_->SetPosition(data.position);
-            if (FAILED(result)) {
-                error_code = hresult_error(result);
-                return false;
-            }
             result = wallpaper_->Enable(any_original_image ? TRUE : FALSE);
             if (FAILED(result)) {
                 error_code = hresult_error(result);
@@ -942,6 +947,7 @@ bool WindowsWallpaperEngine::recover_pending(DWORD& error_code) noexcept {
     }
 
     recovery_ready_ = true;
+    external_changes_preserved_ = external_changes;
     state_ = external_changes
         ? ipc::WallpaperState::ExternalChangesPreserved
         : ipc::WallpaperState::Restored;
@@ -985,6 +991,9 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::make_status(
         if (SUCCEEDED(wallpaper_->GetBackgroundColor(&color))) {
             output.color_rgb = static_cast<std::uint32_t>(color) & 0x00ffffffu;
         }
+    }
+    if (external_changes_preserved_) {
+        output.flags |= ipc::kWallpaperStatusExternalChangesPreserved;
     }
     return output;
 }
@@ -1040,6 +1049,10 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_image(
 
     try {
         const std::wstring native_path(path);
+        if (!std::filesystem::path(native_path).is_absolute()) {
+            return make_status(ipc::WallpaperState::Error,
+                E_INVALIDARG, ERROR_INVALID_NAME);
+        }
         const DWORD attributes = ::GetFileAttributesW(native_path.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES
             || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -1106,7 +1119,6 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
 
     data.applied_kind = kAppliedSolidColor;
     data.applied_color = RGB((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu);
-    data.applied_path.clear();
     if (!save_journal(data, error)) {
         return make_status(ipc::WallpaperState::Error,
             HRESULT_FROM_WIN32(error), error);
@@ -1118,6 +1130,7 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::apply_solid_color(
         return make_status(ipc::WallpaperState::Error, result, hresult_error(result));
     }
     state_ = ipc::WallpaperState::SolidColorApplied;
+    external_changes_preserved_ = false;
     last_error_ = ERROR_SUCCESS;
     return make_status(state_, S_OK);
 }
@@ -1152,6 +1165,7 @@ ipc::WallpaperStatusPayload WindowsWallpaperEngine::restore() noexcept {
             HRESULT_FROM_WIN32(error), error);
     }
 
+    external_changes_preserved_ = external_changes;
     state_ = external_changes
         ? ipc::WallpaperState::ExternalChangesPreserved
         : ipc::WallpaperState::Restored;
