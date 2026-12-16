@@ -32,6 +32,7 @@ constexpr std::uint32_t kJournalVersion = 1;
 constexpr std::size_t kMaximumJournalBytes = 512u * 1024u;
 constexpr std::uint32_t kMaximumMonitors = 64;
 constexpr std::uint32_t kMaximumSlideshowItems = 4096;
+constexpr std::uint32_t kMaximumOwnedHistory = 256;
 constexpr std::uint32_t kMaximumStringChars = 32760;
 constexpr std::uint32_t kAppliedImage = 1;
 constexpr std::uint32_t kAppliedSolidColor = 2;
@@ -103,6 +104,8 @@ bool serialize_journal(const WallpaperJournalData& data,
     if (!data.active || data.monitors.empty()
         || data.monitors.size() > kMaximumMonitors
         || data.slideshow_items.size() > kMaximumSlideshowItems
+        || data.owned_paths.size() > kMaximumOwnedHistory
+        || data.owned_colors.size() > kMaximumOwnedHistory
         || (data.applied_kind != kAppliedImage
             && data.applied_kind != kAppliedSolidColor)) {
         return false;
@@ -122,6 +125,12 @@ bool serialize_journal(const WallpaperJournalData& data,
     append_value(payload, data.applied_kind);
     append_value(payload, static_cast<std::uint32_t>(data.applied_color));
     append_string(payload, data.applied_path);
+    append_value(payload, static_cast<std::uint32_t>(data.owned_paths.size()));
+    append_value(payload, static_cast<std::uint32_t>(data.owned_colors.size()));
+    for (const auto& path : data.owned_paths) append_string(payload, path);
+    for (const auto color : data.owned_colors) {
+        append_value(payload, static_cast<std::uint32_t>(color));
+    }
 
     for (const auto& monitor : data.monitors) {
         if (monitor.monitor_id.empty()) return false;
@@ -168,6 +177,8 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
     std::uint32_t monitor_count = 0;
     std::uint32_t slideshow_count = 0;
     std::uint32_t applied_color = 0;
+    std::uint32_t owned_path_count = 0;
+    std::uint32_t owned_color_count = 0;
 
     if (!take_value(payload, offset, flags)
         || (flags & ~3u) != 0
@@ -179,8 +190,12 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
         || !take_value(payload, offset, slideshow_count)
         || !take_value(payload, offset, output.applied_kind)
         || !take_value(payload, offset, applied_color)
+        || !take_value(payload, offset, owned_path_count)
+        || !take_value(payload, offset, owned_color_count)
         || monitor_count == 0 || monitor_count > kMaximumMonitors
         || slideshow_count > kMaximumSlideshowItems
+        || owned_path_count > kMaximumOwnedHistory
+        || owned_color_count > kMaximumOwnedHistory
         || (output.applied_kind != kAppliedImage
             && output.applied_kind != kAppliedSolidColor)) return false;
 
@@ -192,6 +207,18 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
     output.applied_color = static_cast<COLORREF>(applied_color);
 
     if (!take_string(payload, offset, output.applied_path)) return false;
+    output.owned_paths.reserve(owned_path_count);
+    for (std::uint32_t i = 0; i < owned_path_count; ++i) {
+        std::wstring path;
+        if (!take_string(payload, offset, path) || path.empty()) return false;
+        output.owned_paths.push_back(std::move(path));
+    }
+    output.owned_colors.reserve(owned_color_count);
+    for (std::uint32_t i = 0; i < owned_color_count; ++i) {
+        std::uint32_t color = 0;
+        if (!take_value(payload, offset, color) || (color & 0xff000000u) != 0) return false;
+        output.owned_colors.push_back(static_cast<COLORREF>(color));
+    }
     output.monitors.reserve(monitor_count);
     for (std::uint32_t i = 0; i < monitor_count; ++i) {
         WallpaperMonitorSnapshot monitor;
@@ -787,22 +814,26 @@ bool WindowsWallpaperEngine::current_state_is_owned(
 
         const bool matches_original = same_path(
             current_path, original_monitor.wallpaper_path);
-        const bool matches_applied = !data.applied_path.empty()
+        bool matches_applied = !data.applied_path.empty()
             && same_path(current_path, data.applied_path);
+        if (!matches_applied) {
+            matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                [&current_path](const std::wstring& owned) {
+                    return same_path(current_path, owned);
+                });
+        }
         if (!matches_original && !matches_applied) {
             external_changes = true;
         }
     }
 
-    if (data.applied_kind == kAppliedSolidColor
-        && current_color != data.applied_color
-        && current_color != data.background_color) {
-        external_changes = true;
+    bool matches_owned_color = current_color == data.background_color
+        || current_color == data.applied_color;
+    if (!matches_owned_color) {
+        matches_owned_color = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+            [current_color](COLORREF owned) { return current_color == owned; });
     }
-    if (data.applied_kind == kAppliedImage
-        && current_color != data.background_color) {
-        external_changes = true;
-    }
+    if (!matches_owned_color) external_changes = true;
 
     error_code = ERROR_SUCCESS;
     return true;
@@ -887,8 +918,14 @@ bool WindowsWallpaperEngine::restore_snapshot(
 
             const bool matches_original = same_path(
                 current_path, original_monitor.wallpaper_path);
-            const bool matches_applied = !data.applied_path.empty()
+            bool matches_applied = !data.applied_path.empty()
                 && same_path(current_path, data.applied_path);
+            if (!matches_applied) {
+                matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                    [&current_path](const std::wstring& owned) {
+                        return same_path(current_path, owned);
+                    });
+            }
             if (!matches_original && !matches_applied) {
                 external_changes = true;
                 continue;
@@ -912,9 +949,12 @@ bool WindowsWallpaperEngine::restore_snapshot(
             error_code = hresult_error(result);
             return false;
         }
-        const bool color_owned = current_color == data.background_color
-            || (data.applied_kind == kAppliedSolidColor
-                && current_color == data.applied_color);
+        bool color_owned = current_color == data.background_color
+            || current_color == data.applied_color;
+        if (!color_owned) {
+            color_owned = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                [current_color](COLORREF owned) { return current_color == owned; });
+        }
         if (color_owned && current_color != data.background_color) {
             result = wallpaper_->SetBackgroundColor(data.background_color);
             if (FAILED(result)) {
