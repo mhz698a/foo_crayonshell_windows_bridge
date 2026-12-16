@@ -181,13 +181,13 @@ std::string wallpaper_status_json(const ipc::WallpaperStatusPayload& status) {
         && status.state != ipc::WallpaperState::Error;
     const bool external_changes =
         (status.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0;
-    return std::string("{\\"success\\":") + (success ? "true" : "false")
-        + ",\\"state\\":\\"" + wallpaper_state_name(status.state)
-        + "\\",\\"hresult\\":" + std::to_string(status.hresult)
-        + ",\\"win32Error\\":" + std::to_string(status.win32_error)
-        + ",\\"monitorCount\\":" + std::to_string(status.monitor_count)
-        + ",\\"color\\":\\"" + color
-        + "\\",\\"externalChangesPreserved\\":"
+    return std::string(R"json({"success":)json") + (success ? "true" : "false")
+        + R"json(,"state":")json" + wallpaper_state_name(status.state)
+        + R"json(","hresult":)json" + std::to_string(status.hresult)
+        + R"json(,"win32Error":)json" + std::to_string(status.win32_error)
+        + R"json(,"monitorCount":)json" + std::to_string(status.monitor_count)
+        + R"json(,"color":")json" + color
+        + R"json(","externalChangesPreserved":)json"
         + (external_changes ? "true" : "false") + "}";
 }
 
@@ -582,12 +582,12 @@ http::Response handle_request(
             (capabilities.flags & ipc::kWallpaperCapabilityPerMonitor) != 0;
         return {
             200,
-            std::string("{\\"success\\":true,\\"supported\\":")
+            std::string(R"json({"success":true,"supported":)json")
                 + (supported ? "true" : "false")
-                + ",\\"recoveryReady\\":" + (recovery_ready ? "true" : "false")
-                + ",\\"perMonitor\\":" + (per_monitor ? "true" : "false")
-                + ",\\"monitorCount\\":" + std::to_string(capabilities.monitor_count)
-                + ",\\"hresult\\":" + std::to_string(capabilities.hresult) + "}"
+                + R"json(,"recoveryReady":)json" + (recovery_ready ? "true" : "false")
+                + R"json(,"perMonitor":)json" + (per_monitor ? "true" : "false")
+                + R"json(,"monitorCount":)json" + std::to_string(capabilities.monitor_count)
+                + R"json(,"hresult":)json" + std::to_string(capabilities.hresult) + "}"
         };
     }
 
