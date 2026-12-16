@@ -23,7 +23,7 @@ This repository is intentionally independent from `foo_crayonshell_bridge`, whic
 
 The helper connects to a protected local named pipe created by the component. The component verifies the client PID against the process it launched. The current protocol includes HELLO, PING/PONG, typed Accent Color, Taskbar Tint and Wallpaper capability/apply/restore/status messages, plus graceful shutdown. Wallpaper image paths use bounded UTF-16 IPC payloads. The helper performs user-scope registry operations and shell notifications. For Taskbar Tint it supervises a separate XAML TAP session in Explorer, verifies the Explorer PID/image/architecture, and restores original XAML brushes when the IPC channel closes.
 
-Wallpaper uses an independent, protected recovery journal named `wallpaper-recovery.bin` beside the Accent recovery journal. It records the original wallpaper for each monitor, original background color and image-position setting, slideshow items/options exposed by Windows, and the image/color states applied during the active CrayonShell session. The journal is checksummed, written atomically and restricted to the current user and SYSTEM. On helper startup, Wallpaper recovery runs before the helper accepts IPC requests. If Windows reports an external desktop change, the bridge preserves it and does not automatically reclaim wallpaper ownership until the component sends a restore/release request.
+Wallpaper uses an independent, protected recovery journal named `wallpaper-recovery.bin` beside the Accent recovery journal. It records the original wallpaper for each monitor, original background color and image-position setting, the original desktop-enabled state, slideshow items/options exposed by Windows, and the image/color states applied during the active CrayonShell session. The journal is checksummed, written atomically and restricted to the current user and SYSTEM. On helper startup, Wallpaper recovery runs before the helper accepts IPC requests. If Windows reports an external desktop change, the bridge preserves it and does not automatically reclaim wallpaper ownership until the component sends a restore/release request.
 
 The authenticated Wallpaper HTTP endpoints are:
 
@@ -67,21 +67,6 @@ The package and SHA-256 checksum are written to `dist/`. The package includes `C
 - [ ] CrayonShell Background Auto-Presets and settings integration is tracked separately in `mhz698a/fb2k-CrayonShell#31`.
 
 
-- [x] Stage 1 foundation: project layout, x86/x64 component project, x64 agent project, shared RGB parsing, native test project, CI and package script.
-- [x] Stage 2 implementation: authenticated loopback HTTP service, protected profile descriptor, x64 helper launch, PID-verified Named Pipe IPC and health endpoints.
-- [x] Stage 2 CI verification: x86/x64 component, x64 helper, HTTP/IPC integration tests and package creation pass in GitHub Actions.
-- [ ] Installed-host lifecycle validation inside the user's foobar2000 profile.
-- [x] Stage 1 TAP lifetime hardening and Event Viewer diagnostics: installer owns and joins the XAML diagnostics worker, retains the TAP module until the installer exits, and synchronizes the retained VisualTreeWatcher. Push and PR CI passed for commit `9dc22468adb2d8447a20c07c13cf4c74200f04f3` (runs `47953103619` and `47953113823`).
-- [x] Stage 3 implementation: Windows 11 native x64 Accent Engine provider, capability detection, typed IPC/HTTP operations, registry readback, shell notifications, DWM effective-color confirmation and fake-registry/notifier tests. Its initial in-memory snapshot was replaced by Stage 5 durable recovery.
-- [x] Stage 3 CI verification: Win32/x64 component builds, x64 helper, Win32/x64 test builds and runs, package and SHA-256 upload pass in GitHub Actions.
-- [x] Stage 4 implementation: pinned TranslucentTB 2026.4 XAML TAP-derived taskbar background observer, per-session Explorer injection and isolated pipe, solid color + alpha, original Brush capture/restore, Explorer restart supervision, external TranslucentTB conflict detection, capabilities/status HTTP and IPC, and no changes to Start/border/classic taskbar.
-- [x] Stage 4 CI verification: Win32/x64 component, Explorer TAP x64, helper x64, Win32/x64 test builds and runs, package and SHA-256 upload passed in GitHub Actions.
-- [ ] Stage 4 visual validation on a real Windows 11 desktop and installed-host validation.
-- [x] Stage 5 implementation: protected durable Accent journal, ownership-aware restore, startup recovery before IPC HELLO, helper heartbeat/restart supervision, orderly shutdown, native foreground monitoring, focus-aware Accent restore/reapply, and Accent/Taskbar Tint desired-state replay after helper restart.
-- [x] Stage 5 CI verification: durable recovery and native foreground/replay passed push and pull-request workflows for commit `0e39b9b914c17d3659be209d1ac0d1d4b00815d7` (runs `47755858800` and `47755863853`).
-- [ ] Stage 6: CrayonShell Theme Engine integration.
-- [ ] Stage 7: settings UI.
-- [ ] Stage 8: distribution and compatibility matrix.
 
 Stage 3 introduced the Windows Accent Color provider, restricted to native Windows 11 x64 Workstation builds 22000+ and a working DWM color query. It leaves AccentPalette bytes and taskbar/start prevalence preferences unchanged. Stage 5 now supplies durable recovery for the six Accent registry values the provider writes. Taskbar Tint uses Explorer-process-scoped XAML Brush capture and restores through TAP pipe disconnection; the Brush itself is not serialized. Stage 5 now includes native foreground monitoring through `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` with a native `GetForegroundWindow` polling fallback, focus-aware Accent deferral/restore/reapply, and cached Accent/Taskbar Tint desired-state replay after a helper restart. The focus/replay commit passed both CI workflows. This package is not ready for daily installation until the installed foobar2000/WebView2 lifecycle is validated, and focus plus XAML appearance are verified on a real Windows 11 desktop.
 
