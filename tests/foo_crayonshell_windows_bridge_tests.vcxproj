@@ -42,7 +42,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Ws2_32.lib;Bcrypt.lib;Advapi32.lib;User32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Ws2_32.lib;Bcrypt.lib;Advapi32.lib;User32.lib;Dwmapi.lib;Shell32.lib;Ole32.lib;Uuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -56,8 +56,10 @@
     <ClCompile Include="..\src\component\agent_process.cpp" />
     <ClCompile Include="..\src\component\http_service.cpp" />
     <ClCompile Include="..\src\agent\windows_accent_engine.cpp" />
+    <ClCompile Include="..\src\agent\windows_wallpaper_engine.cpp" />
     <ClCompile Include="..\src\agent\recovery_journal.cpp" />
     <ClCompile Include="recovery_journal_tests.cpp" />
+    <ClCompile Include="windows_wallpaper_journal_tests.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
