@@ -966,7 +966,6 @@ bool WindowsWallpaperEngine::restore_snapshot(
             bool matches_applied = false;
             if (data.applied_kind == kAppliedSolidColor) {
                 matches_applied = current_path.empty();
-                matches_original = matches_applied;
             } else {
                 matches_applied = !data.applied_path.empty()
                     && same_path(current_path, data.applied_path);
@@ -982,7 +981,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
                 continue;
             }
 
-            if (!matches_original) {
+            if (!matches_original && !original_monitor.wallpaper_path.empty()) {
                 result = wallpaper_->SetWallpaper(
                     original_monitor.monitor_id.c_str(),
                     original_monitor.wallpaper_path.c_str());
