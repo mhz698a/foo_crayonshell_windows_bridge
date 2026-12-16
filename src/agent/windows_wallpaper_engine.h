@@ -67,6 +67,7 @@ private:
     IDesktopWallpaper* wallpaper_ = nullptr;
     std::filesystem::path journal_path_;
     bool recovery_ready_ = false;
+    bool external_changes_preserved_ = false;
     bool initialized_ = false;
     ipc::WallpaperState state_ = ipc::WallpaperState::Unknown;
     DWORD last_error_ = ERROR_SUCCESS;
