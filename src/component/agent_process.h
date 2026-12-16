@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace craybridge::windows {
 
@@ -50,6 +52,23 @@ public:
     [[nodiscard]] bool query_taskbar_status(
         ipc::TaskbarStatusPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_wallpaper_capabilities(
+        ipc::WallpaperCapabilitiesPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_wallpaper_status(
+        ipc::WallpaperStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_wallpaper_image(
+        std::wstring_view path,
+        ipc::WallpaperStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_wallpaper_solid_color(
+        std::uint32_t rgb,
+        ipc::WallpaperStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool restore_wallpaper(
+        ipc::WallpaperStatusPayload& output,
+        unsigned long& error_code) noexcept;
 
     void stop() noexcept;
 
@@ -78,6 +97,10 @@ private:
     bool has_desired_taskbar_ = false;
     std::uint32_t desired_taskbar_rgb_ = 0;
     std::uint32_t desired_taskbar_alpha_ = 255;
+    bool has_desired_wallpaper_ = false;
+    std::uint32_t desired_wallpaper_kind_ = 0;
+    std::uint32_t desired_wallpaper_rgb_ = 0;
+    std::wstring desired_wallpaper_path_;
 };
 
 } // namespace craybridge::windows
