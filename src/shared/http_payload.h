@@ -111,7 +111,7 @@ inline bool parse_wallpaper_image_body(
         for (std::size_t offset = 0; offset < json_text.size();) {
             const unsigned char ch = static_cast<unsigned char>(json_text[offset++]);
             if (ch < 0x20u) return false;
-            if (ch != '\\\\') {
+            if (ch != '\\') {
                 utf8.push_back(static_cast<char>(ch));
                 continue;
             }
@@ -119,19 +119,19 @@ inline bool parse_wallpaper_image_body(
             const char escaped = json_text[offset++];
             switch (escaped) {
             case '"': utf8.push_back('"'); break;
-            case '\\\\': utf8.push_back('\\\\'); break;
+            case '\\': utf8.push_back('\\'); break;
             case '/': utf8.push_back('/'); break;
-            case 'b': utf8.push_back('\\b'); break;
-            case 'f': utf8.push_back('\\f'); break;
-            case 'n': utf8.push_back('\\n'); break;
-            case 'r': utf8.push_back('\\r'); break;
-            case 't': utf8.push_back('\\t'); break;
+            case 'b': utf8.push_back('\b'); break;
+            case 'f': utf8.push_back('\f'); break;
+            case 'n': utf8.push_back('\n'); break;
+            case 'r': utf8.push_back('\r'); break;
+            case 't': utf8.push_back('\t'); break;
             case 'u': {
                 std::uint32_t codepoint = 0;
                 if (!parse_hex4(offset, codepoint)) return false;
                 if (codepoint >= 0xd800u && codepoint <= 0xdbffu) {
                     if (offset + 2 > json_text.size()
-                        || json_text[offset] != '\\\\'
+                        || json_text[offset] != '\\'
                         || json_text[offset + 1] != 'u') return false;
                     offset += 2;
                     std::uint32_t low = 0;
@@ -151,19 +151,61 @@ inline bool parse_wallpaper_image_body(
         return false;
     }
 
-    if (utf8.empty()) return false;
-    const int wide_length = ::MultiByteToWideChar(
-        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-        static_cast<int>(utf8.size()), nullptr, 0);
-    if (wide_length <= 0) return false;
+    path.clear();
     try {
-        path.resize(static_cast<std::size_t>(wide_length));
+        path.reserve(utf8.size());
+        for (std::size_t offset = 0; offset < utf8.size();) {
+            const auto first = static_cast<unsigned char>(utf8[offset++]);
+            std::uint32_t codepoint = 0;
+            std::size_t continuation_count = 0;
+            if (first <= 0x7fu) {
+                codepoint = first;
+            } else if (first >= 0xc2u && first <= 0xdfu) {
+                codepoint = first & 0x1fu;
+                continuation_count = 1;
+            } else if (first >= 0xe0u && first <= 0xefu) {
+                codepoint = first & 0x0fu;
+                continuation_count = 2;
+            } else if (first >= 0xf0u && first <= 0xf4u) {
+                codepoint = first & 0x07u;
+                continuation_count = 3;
+            } else {
+                path.clear();
+                return false;
+            }
+
+            if (offset + continuation_count > utf8.size()) {
+                path.clear();
+                return false;
+            }
+            for (std::size_t index = 0; index < continuation_count; ++index) {
+                const auto next = static_cast<unsigned char>(utf8[offset++]);
+                if ((next & 0xc0u) != 0x80u) {
+                    path.clear();
+                    return false;
+                }
+                codepoint = (codepoint << 6) | (next & 0x3fu);
+            }
+
+            if ((continuation_count == 1 && codepoint < 0x80u)
+                || (continuation_count == 2 && codepoint < 0x800u)
+                || (continuation_count == 3 && codepoint < 0x10000u)
+                || codepoint > 0x10ffffu
+                || (codepoint >= 0xd800u && codepoint <= 0xdfffu)
+                || codepoint == 0) {
+                path.clear();
+                return false;
+            }
+
+            if (codepoint <= 0xffffu) {
+                path.push_back(static_cast<wchar_t>(codepoint));
+            } else {
+                codepoint -= 0x10000u;
+                path.push_back(static_cast<wchar_t>(0xd800u + (codepoint >> 10)));
+                path.push_back(static_cast<wchar_t>(0xdc00u + (codepoint & 0x3ffu)));
+            }
+        }
     } catch (...) {
-        return false;
-    }
-    if (::MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-            static_cast<int>(utf8.size()), path.data(), wide_length) != wide_length) {
         path.clear();
         return false;
     }
@@ -171,10 +213,10 @@ inline bool parse_wallpaper_image_body(
     const bool drive_path = path.size() >= 3
         && ((path[0] >= L'a' && path[0] <= L'z')
             || (path[0] >= L'A' && path[0] <= L'Z'))
-        && path[1] == L':' && (path[2] == L'\\\\' || path[2] == L'/');
+        && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
     const bool unc_path = path.size() >= 5
-        && path[0] == L'\\\\' && path[1] == L'\\\\'
-        && path[2] != L'\\\\' && path[2] != L'/';
+        && path[0] == L'\\' && path[1] == L'\\'
+        && path[2] != L'\\' && path[2] != L'/';
     return drive_path || unc_path;
 }
 
