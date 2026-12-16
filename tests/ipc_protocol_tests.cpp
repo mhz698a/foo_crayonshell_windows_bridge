@@ -24,7 +24,7 @@ bool run_ipc_protocol_tests() {
     passed &= expect(!is_valid_frame(frame), "unknown protocol major must fail");
 
     frame = make_frame(MessageType::Ping);
-    frame.protocol_minor = 2;
+    frame.protocol_minor = static_cast<std::uint16_t>(kProtocolMinor + 1u);
     passed &= expect(!is_valid_frame(frame), "newer protocol minor must fail");
 
     frame = make_frame(MessageType::Ping);

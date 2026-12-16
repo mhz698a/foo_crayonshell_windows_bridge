@@ -5,6 +5,7 @@
 #include "service_descriptor.h"
 #include "../shared/color_value.h"
 #include "../shared/http_payload.h"
+#include "../shared/event_log.h"
 #include "../shared/version.h"
 
 #include <Windows.h>
@@ -88,6 +89,20 @@ std::string agent_error_json(
         + std::to_string(win32_error) + "}}";
 }
 
+std::string agent_health_error_json(
+    std::string_view code,
+    std::string_view message,
+    unsigned long win32_error,
+    unsigned long start_error,
+    DWORD process_id) {
+    return "{\"success\":false,\"error\":{\"code\":\""
+        + std::string(code) + "\",\"message\":\""
+        + std::string(message) + "\",\"win32Error\":"
+        + std::to_string(win32_error) + "},\"agentStartError\":"
+        + std::to_string(start_error) + ",\"agentProcessId\":"
+        + std::to_string(process_id) + "}";
+}
+
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
     switch (result) {
     case ipc::AccentResultCode::Success: return "success";
@@ -158,6 +173,38 @@ std::string taskbar_status_json(const ipc::TaskbarStatusPayload& status) {
         + ",\"jobId\":" + std::to_string(status.job_id) + "}";
 }
 
+
+
+const char* wallpaper_state_name(ipc::WallpaperState state) noexcept {
+    switch (state) {
+    case ipc::WallpaperState::Unknown: return "unknown";
+    case ipc::WallpaperState::ImageApplied: return "image-applied";
+    case ipc::WallpaperState::SolidColorApplied: return "solid-color-applied";
+    case ipc::WallpaperState::Restored: return "restored";
+    case ipc::WallpaperState::Unsupported: return "unsupported";
+    case ipc::WallpaperState::ExternalChangesPreserved: return "external-changes-preserved";
+    case ipc::WallpaperState::Error: return "error";
+    default: return "unknown";
+    }
+}
+
+std::string wallpaper_status_json(const ipc::WallpaperStatusPayload& status) {
+    char color[8]{};
+    std::snprintf(color, sizeof(color), "#%06X",
+        static_cast<unsigned int>(status.color_rgb & 0x00ffffffu));
+    const bool success = status.state != ipc::WallpaperState::Unsupported
+        && status.state != ipc::WallpaperState::Error;
+    const bool external_changes =
+        (status.flags & ipc::kWallpaperStatusExternalChangesPreserved) != 0;
+    return std::string(R"json({"success":)json") + (success ? "true" : "false")
+        + R"json(,"state":")json" + wallpaper_state_name(status.state)
+        + R"json(","hresult":)json" + std::to_string(status.hresult)
+        + R"json(,"win32Error":)json" + std::to_string(status.win32_error)
+        + R"json(,"monitorCount":)json" + std::to_string(status.monitor_count)
+        + R"json(,"color":")json" + color
+        + R"json(","externalChangesPreserved":)json"
+        + (external_changes ? "true" : "false") + "}";
+}
 
 class ForegroundMonitor;
 
@@ -280,26 +327,33 @@ private:
 
 http::Response handle_request(
     const http::Request& request,
-    AgentProcess& agent) {
+    AgentProcess& agent,
+    const std::atomic<unsigned long>& agent_start_error) {
     if (request.method == "GET" && request.target == "/api/v1/system/health") {
         const bool agent_connected = agent.connected();
         return {
             200,
             std::string("{\"success\":true,\"service\":\"crayonshell-windows\",")
                 + "\"protocolVersion\":1,\"agentConnected\":"
-                + (agent_connected ? "true" : "false") + "}"
+                + (agent_connected ? "true" : "false")
+                + ",\"agentProcessId\":" + std::to_string(agent.process_id())
+                + ",\"agentStartError\":" + std::to_string(agent_start_error.load()) + "}"
         };
     }
 
     if (request.method == "GET" && request.target == "/api/v1/agent/health") {
         unsigned long error = ERROR_SUCCESS;
         if (!agent.ping(error)) {
-            return {503, agent_error_json(
+            return {503, agent_health_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper is not connected or did not answer the IPC request.",
-                error)};
+                error, agent_start_error.load(), agent.process_id())};
         }
-        return {200, "{\"success\":true,\"agent\":\"connected\",\"protocolVersion\":1}"};
+        return {
+            200,
+            std::string("{\"success\":true,\"agent\":\"connected\",\"protocolVersion\":1,")
+                + "\"agentProcessId\":" + std::to_string(agent.process_id()) + "}"
+        };
     }
 
     if (request.method == "POST" && request.target == "/api/v1/agent/ping") {
@@ -532,6 +586,99 @@ http::Response handle_request(
         return {200, taskbar_status_json(status)};
     }
 
+
+    if (request.method == "GET" && request.target == "/api/v1/wallpaper/capabilities") {
+        ipc::WallpaperCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_wallpaper_capabilities(capabilities, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Wallpaper capabilities.",
+                error)};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kWallpaperCapabilitySupported) != 0;
+        const bool recovery_ready =
+            (capabilities.flags & ipc::kWallpaperCapabilityRecoveryReady) != 0;
+        const bool per_monitor =
+            (capabilities.flags & ipc::kWallpaperCapabilityPerMonitor) != 0;
+        return {
+            200,
+            std::string(R"json({"success":true,"supported":)json")
+                + (supported ? "true" : "false")
+                + R"json(,"recoveryReady":)json" + (recovery_ready ? "true" : "false")
+                + R"json(,"perMonitor":)json" + (per_monitor ? "true" : "false")
+                + R"json(,"monitorCount":)json" + std::to_string(capabilities.monitor_count)
+                + R"json(,"hresult":)json" + std::to_string(capabilities.hresult) + "}"
+        };
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/wallpaper/status") {
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_wallpaper_status(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return the Wallpaper state.",
+                error)};
+        }
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/wallpaper/apply") {
+        std::wstring image_path;
+        std::uint32_t rgb = 0;
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (parse_wallpaper_image_body(request.body, image_path)) {
+            if (!agent.apply_wallpaper_image(image_path, status, error)) {
+                return {503, agent_error_json(
+                    "WINDOWS_AGENT_UNAVAILABLE",
+                    "The Windows helper did not accept the Wallpaper image request.",
+                    error)};
+            }
+        } else if (parse_wallpaper_color_body(request.body, rgb)) {
+            if (!agent.apply_wallpaper_solid_color(rgb, status, error)) {
+                return {503, agent_error_json(
+                    "WINDOWS_AGENT_UNAVAILABLE",
+                    "The Windows helper did not accept the Wallpaper solid-color request.",
+                    error)};
+            }
+        } else {
+            return {400, error_json(
+                "INVALID_WALLPAPER_REQUEST",
+                "Expected exactly a {path} with an absolute Windows path or a {color} with #RRGGBB.")};
+        }
+
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/wallpaper/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The Wallpaper restore endpoint accepts an empty JSON object only.")};
+        }
+        ipc::WallpaperStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_wallpaper(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Wallpaper restore request.",
+                error)};
+        }
+        const unsigned int http_status =
+            status.state == ipc::WallpaperState::Unsupported ? 409
+            : status.state == ipc::WallpaperState::Error ? 503 : 200;
+        return {http_status, wallpaper_status_json(status)};
+    }
+
     return {404, error_json("NOT_FOUND", "The requested Windows bridge endpoint does not exist.")};
 }
 
@@ -591,12 +738,24 @@ private:
 
         const auto recovery_journal = profile_root
             / L"foo_crayonshell_windows_bridge" / L"recovery.bin";
+        std::atomic<unsigned long> agent_start_error{ERROR_SUCCESS};
         unsigned long agent_error = ERROR_SUCCESS;
-        if (helper_path.empty()
-            || !agent.start(helper_path, recovery_journal, agent_error)) {
+        const bool initial_agent_started = !helper_path.empty()
+            && agent.start(helper_path, recovery_journal, agent_error);
+        if (!initial_agent_started) {
+            if (helper_path.empty()) agent_error = ERROR_PATH_NOT_FOUND;
+            agent_start_error.store(agent_error);
             OutputDebugStringA(
                 "foo_crayonshell_windows_bridge: Windows helper is unavailable; "
                 "the supervisor will retry while the local service remains available.\n");
+            event_log::report(
+                event_log::Level::Error, L"WindowsAgent", L"initial-helper-start",
+                agent_error, HRESULT_FROM_WIN32(agent_error), agent.process_id(),
+                helper_path.empty()
+                    ? L"phase=resolve-helper-path; helperPathResolved=false"
+                    : L"phase=start-helper; helperPathResolved=true");
+        } else {
+            agent_start_error.store(ERROR_SUCCESS);
         }
 
         // Reconcile a focus transition that may have occurred while the helper
@@ -616,8 +775,8 @@ private:
         }
 
         auto started = service.start(
-            [&agent](const http::Request& request) {
-                return handle_request(request, agent);
+            [&agent, &agent_start_error](const http::Request& request) {
+                return handle_request(request, agent, agent_start_error);
             },
             true);
         if (!started.success) {
@@ -672,10 +831,22 @@ private:
                 if (!agent_healthy && !shutting_down_.load()) {
                     agent.stop();
                     unsigned long restart_error = ERROR_SUCCESS;
-                    if (!agent.start(helper_path, recovery_journal, restart_error)) {
+                    const bool restarted = !helper_path.empty()
+                        && agent.start(helper_path, recovery_journal, restart_error);
+                    if (!restarted) {
+                        if (helper_path.empty()) restart_error = ERROR_PATH_NOT_FOUND;
+                        agent_start_error.store(restart_error);
                         OutputDebugStringA(
                             "foo_crayonshell_windows_bridge: Windows helper restart failed; "
                             "the supervisor will retry.\n");
+                        event_log::report(
+                            event_log::Level::Error, L"WindowsAgent", L"supervisor-helper-restart",
+                            restart_error, HRESULT_FROM_WIN32(restart_error), agent.process_id(),
+                            helper_path.empty()
+                                ? L"phase=resolve-helper-path; helperPathResolved=false"
+                                : L"phase=start-helper; helperPathResolved=true");
+                    } else {
+                        agent_start_error.store(ERROR_SUCCESS);
                     }
                 }
                 next_agent_health_check =

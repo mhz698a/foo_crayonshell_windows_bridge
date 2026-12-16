@@ -4,5 +4,5 @@
 
 namespace craybridge::windows {
 inline constexpr unsigned int kAgentProtocolMajor = 1;
-inline constexpr unsigned int kAgentProtocolMinor = 0;
+inline constexpr unsigned int kAgentProtocolMinor = 2;
 }

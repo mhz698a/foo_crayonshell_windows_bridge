@@ -1,18 +1,21 @@
 #include <Windows.h>
 
 #include <array>
+#include <cstring>
 #include <charconv>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "../shared/agent_ipc_protocol.h"
 #include "../shared/color_value.h"
 #include "../shared/event_log.h"
 #include "../shared/version.h"
 #include "taskbar_tint_engine.h"
+#include "windows_wallpaper_engine.h"
 #include "windows_accent_engine.h"
 
 namespace {
@@ -51,7 +54,7 @@ bool send_message(
     const void* payload = nullptr,
     std::uint32_t payload_size = 0) noexcept {
     using namespace craybridge::windows::ipc;
-    if (payload_size != expected_payload_size(type)
+    if (!is_valid_payload_size(type, payload_size)
         || payload_size > kMaximumPayloadBytes
         || (payload_size != 0 && !payload)) return false;
 
@@ -85,6 +88,38 @@ int run_agent(
         || !journal_path.is_absolute()) {
         std::wcerr << L"Invalid bridge startup arguments.\n";
         return kInvalidArgumentsExitCode;
+    }
+
+    const HRESULT apartment_result = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct ComApartmentGuard {
+        bool initialized = false;
+        ~ComApartmentGuard() { if (initialized) ::CoUninitialize(); }
+    } com_apartment{SUCCEEDED(apartment_result)};
+    if (FAILED(apartment_result)) {
+        craybridge::windows::event_log::report(
+            craybridge::windows::event_log::Level::Error,
+            L"WindowsAgent", L"initialize-com-apartment",
+            HRESULT_CODE(apartment_result), apartment_result, 0,
+            L"Windows Wallpaper Engine could not initialize its COM apartment.");
+    }
+
+    WindowsWallpaperEngine wallpaper(
+        default_wallpaper_recovery_journal_path(journal_path));
+    DWORD wallpaper_error = ERROR_SUCCESS;
+    if (SUCCEEDED(apartment_result)) {
+        if (!wallpaper.initialize(wallpaper_error)) {
+            craybridge::windows::event_log::report(
+                craybridge::windows::event_log::Level::Error,
+                L"WindowsAgent", L"initialize-wallpaper-engine", wallpaper_error,
+                HRESULT_FROM_WIN32(wallpaper_error), 0,
+                L"Windows Wallpaper Engine is unavailable; wallpaper commands will be rejected.");
+        } else if (!wallpaper.recover_pending(wallpaper_error)) {
+            craybridge::windows::event_log::report(
+                craybridge::windows::event_log::Level::Error,
+                L"WindowsAgent", L"recover-wallpaper-journal", wallpaper_error,
+                HRESULT_FROM_WIN32(wallpaper_error), 0,
+                L"Wallpaper commands remain disabled until the durable wallpaper journal is reconciled.");
+        }
     }
 
     WindowsRegistryStore registry;
@@ -248,7 +283,103 @@ int run_agent(
             break;
         }
 
+        case MessageType::QueryWallpaperCapabilities: {
+            const auto result = wallpaper.capabilities();
+            if (!send_message(pipe, MessageType::WallpaperCapabilities,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::QueryWallpaperStatus: {
+            const auto result = wallpaper.status();
+            if (!send_message(pipe, MessageType::WallpaperStatus,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::ApplyWallpaperImage: {
+            std::vector<std::uint8_t> payload;
+            try {
+                payload.resize(request.payload_size);
+            } catch (...) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            if (!read_all(pipe, payload.data(), request.payload_size)) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+
+            ipc::WallpaperImageApplyPrefix prefix{};
+            std::memcpy(&prefix, payload.data(), sizeof(prefix));
+            const std::size_t expected_size = sizeof(prefix)
+                + (static_cast<std::size_t>(prefix.path_chars) + 1u) * sizeof(wchar_t);
+            ipc::WallpaperStatusPayload result{};
+            if (prefix.path_chars == 0
+                || prefix.path_chars > ipc::kMaximumWallpaperPathChars
+                || expected_size != payload.size()) {
+                result.state = ipc::WallpaperState::Error;
+                result.hresult = static_cast<std::uint32_t>(E_INVALIDARG);
+                result.win32_error = ERROR_INVALID_DATA;
+            } else {
+                const auto* path_data = reinterpret_cast<const wchar_t*>(
+                    payload.data() + sizeof(prefix));
+                if (path_data[prefix.path_chars] != L'\0') {
+                    result.state = ipc::WallpaperState::Error;
+                    result.hresult = static_cast<std::uint32_t>(E_INVALIDARG);
+                    result.win32_error = ERROR_INVALID_DATA;
+                } else {
+                    try {
+                        const std::wstring path(path_data, prefix.path_chars);
+                        result = wallpaper.apply_image(path);
+                    } catch (...) {
+                        result.state = ipc::WallpaperState::Error;
+                        result.hresult = static_cast<std::uint32_t>(E_OUTOFMEMORY);
+                        result.win32_error = ERROR_NOT_ENOUGH_MEMORY;
+                    }
+                }
+            }
+            if (!send_message(pipe, MessageType::WallpaperStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::ApplyWallpaperSolidColor: {
+            ipc::WallpaperSolidColorPayload payload{};
+            if (!read_all(pipe, &payload, sizeof(payload))) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            const auto result = wallpaper.apply_solid_color(payload.rgb);
+            if (!send_message(pipe, MessageType::WallpaperStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::RestoreWallpaper: {
+            const auto result = wallpaper.restore();
+            if (!send_message(pipe, MessageType::WallpaperStatus, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
         case MessageType::Shutdown: {
+            const auto wallpaper_result = wallpaper.restore();
+            if (wallpaper_result.state == ipc::WallpaperState::Error) {
+                craybridge::windows::event_log::report(
+                    craybridge::windows::event_log::Level::Error,
+                    L"WindowsAgent", L"restore-wallpaper-on-shutdown",
+                    wallpaper_result.win32_error,
+                    static_cast<HRESULT>(wallpaper_result.hresult), 0,
+                    L"Wallpaper state could not be restored during orderly shutdown.");
+            }
             taskbar_tint.stop();
             (void)accent.restore();
             if (!send_message(pipe, MessageType::Acknowledgement)) {
@@ -267,6 +398,8 @@ int run_agent(
     }
 
     if (!orderly_shutdown) {
+        // Durable wallpaper recovery remains available if restoring here fails.
+        (void)wallpaper.restore();
         // The Explorer TAP restores its XAML brushes when this channel closes.
         taskbar_tint.stop();
         (void)accent.restore();
