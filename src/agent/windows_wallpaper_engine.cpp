@@ -193,8 +193,6 @@ bool deserialize_journal(const std::vector<std::uint8_t>& input,
         || !take_value(payload, offset, applied_color)
         || monitor_count == 0 || monitor_count > kMaximumMonitors
         || slideshow_count > kMaximumSlideshowItems
-        || owned_path_count > kMaximumOwnedHistory
-        || owned_color_count > kMaximumOwnedHistory
         || (output.applied_kind != kAppliedImage
             && output.applied_kind != kAppliedSolidColor)) return false;
 
