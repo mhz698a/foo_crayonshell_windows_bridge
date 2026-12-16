@@ -815,14 +815,6 @@ bool WindowsWallpaperEngine::current_state_is_owned(
             return false;
         }
 
-        DESKTOP_WALLPAPER_POSITION current_position = DWPOS_FILL;
-        result = wallpaper_->GetPosition(&current_position);
-        if (FAILED(result)) {
-            error_code = hresult_error(result);
-            return false;
-        }
-        if (current_position != data.position) wallpaper_external = true;
-
         for (const auto& original_monitor : data.monitors) {
             std::wstring current_path;
             if (!read_monitor_wallpaper(
@@ -831,27 +823,31 @@ bool WindowsWallpaperEngine::current_state_is_owned(
                 return false;
             }
 
-            if (data.applied_kind == kAppliedSolidColor) {
-                // An empty path indicates our solid-color state. The original path
-                // is also valid while the journal is prepared but not yet applied.
-                const bool matches_original = same_path(
-                    current_path, original_monitor.wallpaper_path);
-                const bool matches_solid = current_path.empty();
-                if (!matches_original && !matches_solid) wallpaper_external = true;
-                continue;
-            }
-
             const bool matches_original = same_path(
                 current_path, original_monitor.wallpaper_path)
-                && !(data.applied_confirmed && original_monitor.wallpaper_path.empty());
-            bool matches_applied = !data.applied_path.empty()
-                && same_path(current_path, data.applied_path);
-            if (!matches_applied) {
+                && !(data.applied_confirmed
+                    && data.applied_kind == kAppliedImage
+                    && original_monitor.wallpaper_path.empty());
+
+            bool matches_applied = false;
+            if (data.applied_kind == kAppliedSolidColor) {
+                matches_applied = current_path.empty();
+            } else {
+                matches_applied = !data.applied_path.empty()
+                    && same_path(current_path, data.applied_path);
+            }
+
+            if (!matches_applied && !data.applied_confirmed) {
                 matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
                     [&current_path](const std::wstring& owned) {
                         return same_path(current_path, owned);
                     });
+                if (!matches_applied && current_path.empty()) {
+                    matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                        [current_color](COLORREF owned) { return current_color == owned; });
+                }
             }
+
             if (!matches_original && !matches_applied) wallpaper_external = true;
         }
 
@@ -975,7 +971,7 @@ bool WindowsWallpaperEngine::restore_snapshot(
                 return false;
             }
 
-            bool matches_original = same_path(
+            const bool matches_original = same_path(
                 current_path, original_monitor.wallpaper_path);
             bool matches_applied = false;
             if (data.applied_kind == kAppliedSolidColor) {
@@ -983,11 +979,21 @@ bool WindowsWallpaperEngine::restore_snapshot(
             } else {
                 matches_applied = !data.applied_path.empty()
                     && same_path(current_path, data.applied_path);
-                if (!matches_applied) {
-                    matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
-                        [&current_path](const std::wstring& owned) {
-                            return same_path(current_path, owned);
-                        });
+            }
+            if (!matches_applied && !data.applied_confirmed) {
+                matches_applied = std::any_of(data.owned_paths.begin(), data.owned_paths.end(),
+                    [&current_path](const std::wstring& owned) {
+                        return same_path(current_path, owned);
+                    });
+                if (!matches_applied && current_path.empty()) {
+                    COLORREF pending_color = 0;
+                    result = wallpaper_->GetBackgroundColor(&pending_color);
+                    if (FAILED(result)) {
+                        error_code = hresult_error(result);
+                        return false;
+                    }
+                    matches_applied = std::any_of(data.owned_colors.begin(), data.owned_colors.end(),
+                        [pending_color](COLORREF owned) { return pending_color == owned; });
                 }
             }
             if (!matches_original && !matches_applied) {
