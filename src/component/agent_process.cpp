@@ -671,9 +671,16 @@ bool AgentProcess::disable_accent_start_taskbar(
     desired_accent_ = color;
     has_desired_accent_ = true;
     desired_accent_start_taskbar_visible_ = false;
-    return exchange_locked(
+    const bool exchanged = exchange_locked(
         ipc::MessageType::DisableAccentStartTaskbar, &request, sizeof(request),
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
+    if (exchanged && output.result != ipc::AccentResultCode::Success) {
+        // An ownership conflict or rejected write must not become a replay
+        // instruction after helper restart.
+        has_desired_accent_ = false;
+        desired_accent_start_taskbar_visible_ = true;
+    }
+    return exchanged;
 }
 
 bool AgentProcess::query_appearance_capabilities(
