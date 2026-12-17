@@ -2,7 +2,7 @@
 
 ## Estado
 
-**Etapas 0 y 3 completadas — especificación e implementación nativa.** El motor C++, su journal separado, el protocolo IPC, los endpoints HTTP autenticados y la recuperación del Agent están implementados en este repositorio. La invocación desde el controlador de CrayonShell y la coordinación completa de transiciones con Accent siguen pendientes.
+**Etapas 0 y 3 completadas — especificación e implementación nativa.** El motor Appearance, el Accent Engine, sus journals, el protocolo IPC, los endpoints HTTP autenticados y la recuperación del Agent están implementados. El controlador de CrayonShell ya invoca la suspensión temporal del color de Inicio/barra antes de aplicar Windows Light; la compilación y las pruebas de esta ampliación siguen pendientes.
 
 Repositorio: `mhz698a/foo_crayonshell_windows_bridge`.
 
@@ -102,7 +102,7 @@ Añadir operaciones tipadas al protocolo existente, con versión compatible y ta
 - Aplicar `Dark` o `Light`.
 - Restaurar Appearance.
 
-La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos.
+La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, una operación sin parámetros que suspende `Personalize\\ColorPrevalence` usando el journal de Accent ya existente.
 
 La operación debe diferenciar:
 - Aplicación confirmada.
