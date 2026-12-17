@@ -531,7 +531,14 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed && !notifier_.notify(first_error)) {
+    std::uint32_t restored_colorization_argb = 0;
+    for (const auto& entry : data.accent_entries) {
+        if (entry.key_path == kDwmKey && entry.value_name == L"ColorizationColor") {
+            restored_colorization_argb = read_dword(&entry.original, 0);
+            break;
+        }
+    }
+    if (changed && !notifier_.notify(first_error, restored_colorization_argb)) {
         error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
         return false;
     }
@@ -879,7 +886,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         }
         result.flags |= ipc::kAccentResultReadbackVerified;
 
-        if (!notifier_.notify(error)) {
+        if (!notifier_.notify(error, to_argb(color, colorization_alpha))) {
             rollback(ipc::AccentResultCode::NotificationFailed, error);
             return result;
         }
