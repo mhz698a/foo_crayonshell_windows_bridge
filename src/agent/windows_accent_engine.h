@@ -134,6 +134,8 @@ public:
     [[nodiscard]] bool recover_pending(DWORD& error_code) noexcept;
     [[nodiscard]] ipc::AccentCapabilitiesPayload capabilities() noexcept;
     [[nodiscard]] ipc::AccentResultPayload apply(RgbColor color) noexcept;
+    // Temporarily disables Start/taskbar Accent while retaining the original snapshot.
+    [[nodiscard]] ipc::AccentResultPayload disable_start_taskbar_accent() noexcept;
     [[nodiscard]] ipc::AccentResultPayload restore() noexcept;
 
 private:
