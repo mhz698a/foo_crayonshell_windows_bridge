@@ -502,7 +502,7 @@ http::Response handle_request(
                 + (taskbar_known
                     ? (status.taskbar_accent_visible != 0 ? "true" : "false") : "null")
                 + ",\"accentColor\":"
-                + (accent_known ? std::string("\\"") + accent_color + "\\"" : "null")
+                + (accent_known ? std::string("\\\"") + accent_color + "\\\"" : "null")
                 + ",\"visualConfirmation\":\"not-verified\"}"
         };
     }
