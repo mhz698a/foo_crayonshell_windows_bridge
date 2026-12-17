@@ -718,6 +718,18 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
                 make_accent_palette(color)}
         }};
 
+        auto write_targets = targets;
+        if (!show_start_taskbar) {
+            // Hide the current Accent before changing any of its RGB values,
+            // so neither Start nor the taskbar can briefly display the baseline.
+            std::size_t write_index = 1;
+            write_targets[0] = targets[6];
+            for (std::size_t index = 0; index < targets.size(); ++index) {
+                if (index == 6) continue;
+                write_targets[write_index++] = targets[index];
+            }
+        }
+
         // For a new session, initialize every expected value to its original
         // baseline before enabling recovery. This makes the journal valid even
         // if the first target write has not started yet.
@@ -750,7 +762,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
             if (conflict) result.flags |= ipc::kAccentResultOwnershipConflict;
         };
 
-        for (const auto& target : targets) {
+        for (const auto& target : write_targets) {
             auto found = std::find_if(
                 journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
                 [&target](const RecoveryJournalEntry& entry) {
