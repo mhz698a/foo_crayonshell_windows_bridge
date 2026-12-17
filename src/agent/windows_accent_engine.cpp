@@ -142,8 +142,10 @@ void append_accent_diagnostic_step(
     step.win32_error = win32_error;
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         AccentDiagnosticClock::now() - started).count();
+    const auto max_elapsed = static_cast<std::uint64_t>(
+        (std::numeric_limits<std::uint32_t>::max)());
     step.elapsed_ms = elapsed <= 0 ? 0u
-        : elapsed > static_cast<decltype(elapsed)>((std::numeric_limits<std::uint32_t>::max)())
+        : static_cast<std::uint64_t>(elapsed) > max_elapsed
             ? (std::numeric_limits<std::uint32_t>::max)()
             : static_cast<std::uint32_t>(elapsed);
 
