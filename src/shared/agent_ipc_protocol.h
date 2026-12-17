@@ -220,7 +220,7 @@ enum class AccentDiagnosticStatus : std::uint32_t {
     Skipped = 3
 };
 
-inline constexpr std::uint32_t kAccentDiagnosticStepCapacity = 64;
+inline constexpr std::uint32_t kAccentDiagnosticStepCapacity = 96;
 inline constexpr std::uint32_t kAccentDiagnosticNoTarget = 0xFFFFFFFFu;
 
 struct AccentDiagnosticStepPayload {
