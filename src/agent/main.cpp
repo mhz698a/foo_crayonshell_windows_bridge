@@ -92,6 +92,54 @@ void report_appearance_restore_result(
             : L"Windows values changed outside the active Bridge session were preserved instead of being overwritten.");
 }
 
+void report_windows_appearance_operation(
+    const craybridge::windows::ipc::WindowsAppearanceResultPayload& result,
+    std::wstring_view operation) noexcept {
+    using namespace craybridge::windows;
+    using namespace craybridge::windows::ipc;
+    const bool failed = result.result != WindowsAppearanceResultCode::Success;
+    const bool external_changes =
+        (result.flags & kWindowsAppearanceResultOwnershipConflict) != 0;
+    const bool readback =
+        (result.flags & kWindowsAppearanceResultReadbackVerified) != 0;
+    const bool notified =
+        (result.flags & kWindowsAppearanceResultNotificationSent) != 0;
+    const bool session =
+        (result.flags & kWindowsAppearanceResultSnapshotActive) != 0;
+    const bool taskbar_suppressed =
+        (result.flags & kWindowsAppearanceResultTaskbarAccentSuppressed) != 0;
+
+    std::array<wchar_t, 8> color{};
+    _snwprintf_s(color.data(), color.size(), _TRUNCATE, L"#%06X",
+        static_cast<unsigned int>(result.requested_rgb & 0x00ffffffu));
+    const wchar_t* mode = result.requested_mode == WindowsAppearanceMode::LightTaskbarNeutral
+        ? L"light-taskbar" : L"dark-accent";
+    std::wstring details =
+        std::wstring(L"mode=") + mode
+        + L"; accent=" + color.data()
+        + L"; result=" + std::to_wstring(static_cast<std::uint32_t>(result.result))
+        + L"; appsUseLightTheme=" + std::to_wstring(result.apps_use_light_theme)
+        + L"; systemUsesLightTheme=" + std::to_wstring(result.system_uses_light_theme)
+        + L"; taskbarAccentVisible=" + (result.taskbar_accent_visible ? L"true" : L"false")
+        + L"; readbackVerified=" + (readback ? L"true" : L"false")
+        + L"; notificationSent=" + (notified ? L"true" : L"false")
+        + L"; sessionActive=" + (session ? L"true" : L"false")
+        + L"; taskbarAccentSuppressed=" + (taskbar_suppressed ? L"true" : L"false")
+        + L"; externalChangesPreserved=" + (external_changes ? L"true" : L"false")
+        + L"; resultFlags=" + std::to_wstring(result.flags);
+
+    const DWORD error = failed && result.win32_error == ERROR_SUCCESS
+        ? ERROR_GEN_FAILURE : result.win32_error;
+    event_log::report(
+        failed ? event_log::Level::Error
+            : external_changes ? event_log::Level::Warning : event_log::Level::Information,
+        L"WindowsAppearance", operation,
+        error,
+        failed ? HRESULT_FROM_WIN32(error) : S_OK,
+        0,
+        details);
+}
+
 
 std::filesystem::path executable_directory() {
     std::array<wchar_t, 32768> path{};
@@ -293,6 +341,7 @@ int run_agent(
                 break;
             }
             const auto result = accent.apply_appearance(payload.mode, payload.accent_rgb);
+            report_windows_appearance_operation(result, L"apply");
             if (!send_message(pipe, MessageType::WindowsAppearanceResult,
                     &result, sizeof(result))) {
                 exit_code = kPipeFailureExitCode;
@@ -302,6 +351,7 @@ int run_agent(
 
         case MessageType::RestoreWindowsAppearance: {
             const auto result = accent.restore_appearance();
+            report_windows_appearance_operation(result, L"restore");
             if (!send_message(pipe, MessageType::WindowsAppearanceResult,
                     &result, sizeof(result))) {
                 exit_code = kPipeFailureExitCode;
