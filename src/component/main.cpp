@@ -119,8 +119,8 @@ const char* accent_result_name(ipc::AccentResultCode result) noexcept {
 }
 
 bool parse_accent_body(std::string_view body, RgbColor& color) noexcept {
-    constexpr std::string_view prefix = "{\\"color\\":\\"";
-    constexpr std::string_view suffix = "\\"}";
+    constexpr std::string_view prefix = "{\"color\":\"";
+    constexpr std::string_view suffix = "\"}";
     if (body.size() != prefix.size() + 7 + suffix.size()
         || body.substr(0, prefix.size()) != prefix
         || body.substr(body.size() - suffix.size()) != suffix) {
@@ -143,9 +143,9 @@ bool parse_windows_appearance_body(
     std::string_view body,
     ipc::WindowsAppearanceMode& mode,
     std::uint32_t& rgb) noexcept {
-    constexpr std::string_view dark_prefix = "{\\"mode\\":\\"dark-accent\\",\\"color\\":\\"";
-    constexpr std::string_view light_prefix = "{\\"mode\\":\\"light-taskbar\\",\\"color\\":\\"";
-    constexpr std::string_view suffix = "\\"}";
+    constexpr std::string_view dark_prefix = "{\"mode\":\"dark-accent\",\"color\":\"";
+    constexpr std::string_view light_prefix = "{\"mode\":\"light-taskbar\",\"color\":\"";
+    constexpr std::string_view suffix = "\"}";
     std::string_view prefix;
     if (body.size() == dark_prefix.size() + 7 + suffix.size()
         && body.substr(0, dark_prefix.size()) == dark_prefix) {
@@ -458,17 +458,17 @@ http::Response handle_request(
             ? "windows11-registry-v1" : "none";
         return {
             200,
-            std::string("{\\"success\\":true,\\"supported\\":")
+            std::string("{\"success\":true,\"supported\":")
                 + (supported ? "true" : "false")
-                + ",\\"provider\\":\\"" + provider
-                + "\\",\\"windows\\":{\\"major\\":" + std::to_string(capabilities.windows_major)
-                + ",\\"minor\\":" + std::to_string(capabilities.windows_minor)
-                + ",\\"build\\":" + std::to_string(capabilities.windows_build)
-                + "},\\"registryAccess\\":" + (registry_access ? "true" : "false")
-                + ",\\"themeValuesAvailable\\":" + (theme_values ? "true" : "false")
-                + ",\\"accentValuesAvailable\\":" + (accent_values ? "true" : "false")
-                + ",\\"recoveryReady\\":" + (recovery_ready ? "true" : "false")
-                + ",\\"visualConfirmation\\":\\"not-available\\"}"
+                + ",\"provider\":\"" + provider
+                + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
+                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+                + ",\"build\":" + std::to_string(capabilities.windows_build)
+                + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"themeValuesAvailable\":" + (theme_values ? "true" : "false")
+                + ",\"accentValuesAvailable\":" + (accent_values ? "true" : "false")
+                + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-available\"}"
         };
     }
 
@@ -494,16 +494,16 @@ http::Response handle_request(
             static_cast<unsigned int>(status.accent_rgb & 0x00ffffffu));
         return {
             200,
-            std::string("{\\"success\\":true,\\"appsUseLightTheme\\":")
+            std::string("{\"success\":true,\"appsUseLightTheme\":")
                 + (apps_known ? std::to_string(status.apps_use_light_theme) : "null")
-                + ",\\"systemUsesLightTheme\\":"
+                + ",\"systemUsesLightTheme\":"
                 + (system_known ? std::to_string(status.system_uses_light_theme) : "null")
-                + ",\\"taskbarAccentVisible\\":"
+                + ",\"taskbarAccentVisible\":"
                 + (taskbar_known
                     ? (status.taskbar_accent_visible != 0 ? "true" : "false") : "null")
-                + ",\\"accentColor\\":"
-                + (accent_known ? std::string("\\\"") + accent_color + "\\\"" : "null")
-                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
+                + ",\"accentColor\":"
+                + (accent_known ? std::string("\\"") + accent_color + "\\"" : "null")
+                + ",\"visualConfirmation\":\"not-verified\"}"
         };
     }
 
@@ -528,9 +528,9 @@ http::Response handle_request(
                 ? 409 : 503;
             return {
                 status,
-                std::string("{\\"success\\":false,\\"status\\":\\"")
+                std::string("{\"success\":false,\"status\":\"")
                     + appearance_result_name(result.result)
-                    + "\\",\\"win32Error\\":" + std::to_string(result.win32_error) + "}"
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
             };
         }
         char requested_color[8]{};
@@ -548,19 +548,19 @@ http::Response handle_request(
             (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
         return {
             200,
-            std::string("{\\"success\\":true,\\"status\\":\\"applied\\",\\"mode\\":\\"")
+            std::string("{\"success\":true,\"status\":\"applied\",\"mode\":\"")
                 + appearance_mode_name(result.requested_mode)
-                + "\\",\\"accentColor\\":\\"" + requested_color
-                + "\\",\\"appsUseLightTheme\\":" + std::to_string(result.apps_use_light_theme)
-                + ",\\"systemUsesLightTheme\\":" + std::to_string(result.system_uses_light_theme)
-                + ",\\"taskbarAccentVisible\\":"
+                + "\",\"accentColor\":\"" + requested_color
+                + "\",\"appsUseLightTheme\":" + std::to_string(result.apps_use_light_theme)
+                + ",\"systemUsesLightTheme\":" + std::to_string(result.system_uses_light_theme)
+                + ",\"taskbarAccentVisible\":"
                 + (result.taskbar_accent_visible != 0 ? "true" : "false")
-                + ",\\"readbackVerified\\":" + (readback ? "true" : "false")
-                + ",\\"notificationSent\\":" + (notified ? "true" : "false")
-                + ",\\"sessionActive\\":" + (snapshot ? "true" : "false")
-                + ",\\"taskbarAccentSuppressed\\":" + (taskbar_suppressed ? "true" : "false")
-                + ",\\"externalChangesPreserved\\":" + (ownership_conflict ? "true" : "false")
-                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
+                + ",\"readbackVerified\":" + (readback ? "true" : "false")
+                + ",\"notificationSent\":" + (notified ? "true" : "false")
+                + ",\"sessionActive\":" + (snapshot ? "true" : "false")
+                + ",\"taskbarAccentSuppressed\":" + (taskbar_suppressed ? "true" : "false")
+                + ",\"externalChangesPreserved\":" + (ownership_conflict ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-verified\"}"
         };
     }
 
@@ -581,9 +581,9 @@ http::Response handle_request(
         if (result.result != ipc::WindowsAppearanceResultCode::Success) {
             return {
                 503,
-                std::string("{\\"success\\":false,\\"status\\":\\"")
+                std::string("{\"success\":false,\"status\":\"")
                     + appearance_result_name(result.result)
-                    + "\\",\\"win32Error\\":" + std::to_string(result.win32_error) + "}"
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
             };
         }
         const bool external_changes =
@@ -592,12 +592,12 @@ http::Response handle_request(
             (result.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0;
         return {
             200,
-            std::string("{\\"success\\":true,\\"status\\":\\"")
+            std::string("{\"success\":true,\"status\":\"")
                 + (external_changes ? "restored-with-external-changes" : "restored")
-                + "\\",\\"externalChangesPreserved\\":"
+                + "\",\"externalChangesPreserved\":"
                 + (external_changes ? "true" : "false")
-                + ",\\"notificationSent\\":" + (notified ? "true" : "false")
-                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
+                + ",\"notificationSent\":" + (notified ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-verified\"}"
         };
     }
 
