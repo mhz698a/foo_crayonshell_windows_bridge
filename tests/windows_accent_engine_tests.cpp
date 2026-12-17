@@ -139,8 +139,12 @@ public:
     bool succeeds = true;
     bool effective_query_succeeds = true;
     std::uint32_t effective_rgb = 0;
-    bool notify(DWORD& error_code) noexcept override {
+    std::optional<std::uint32_t> last_requested_rgb;
+    bool notify(
+        std::optional<std::uint32_t> requested_rgb,
+        DWORD& error_code) noexcept override {
         ++calls;
+        last_requested_rgb = requested_rgb;
         error_code = succeeds ? ERROR_SUCCESS : ERROR_TIMEOUT;
         return succeeds;
     }
@@ -264,6 +268,10 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
+    passed &= expect(
+        notifier.last_requested_rgb.has_value()
+            && *notifier.last_requested_rgb == 0x123456u,
+        "apply should queue the latest requested Accent RGB for background coalescing");
     passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
@@ -418,6 +426,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
+    passed &= expect(
+        !notifier.last_requested_rgb.has_value(),
+        "restore should queue a refresh of the restored registry state, not replay an Accent RGB");
     const auto palette_after_restore = registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         palette_after_restore != registry.values.end()

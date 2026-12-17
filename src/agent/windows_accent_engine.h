@@ -7,8 +7,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
+#include <condition_variable>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace craybridge::windows {
@@ -80,7 +84,7 @@ private:
 class IWindowsSettingsNotifier {
 public:
     virtual ~IWindowsSettingsNotifier() = default;
-    virtual bool notify(DWORD& error_code) noexcept = 0;
+    virtual bool notify(std::optional<std::uint32_t> requested_rgb, DWORD& error_code) noexcept = 0;
     virtual bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept = 0;
 };
 
@@ -115,8 +119,28 @@ public:
 
 class WindowsSettingsNotifier final : public IWindowsSettingsNotifier {
 public:
-    bool notify(DWORD& error_code) noexcept override;
+    WindowsSettingsNotifier() noexcept;
+    ~WindowsSettingsNotifier() override;
+
+    WindowsSettingsNotifier(const WindowsSettingsNotifier&) = delete;
+    WindowsSettingsNotifier& operator=(const WindowsSettingsNotifier&) = delete;
+
+    bool notify(
+        std::optional<std::uint32_t> requested_rgb,
+        DWORD& error_code) noexcept override;
     bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept override;
+
+private:
+    void notification_worker_loop() noexcept;
+
+    std::mutex notification_mutex_;
+    std::condition_variable notification_condition_;
+    std::thread notification_worker_;
+    std::uint64_t notification_generation_ = 0;
+    std::optional<std::uint32_t> pending_rgb_;
+    DWORD worker_start_error_ = ERROR_SUCCESS;
+    bool notification_pending_ = false;
+    bool stopping_ = false;
 };
 
 [[nodiscard]] WindowsVersionInfo detect_windows_version() noexcept;

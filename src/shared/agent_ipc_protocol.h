@@ -157,7 +157,10 @@ inline constexpr std::uint32_t kAppearanceResultOwnershipConflict = 1u << 3;
 
 inline constexpr std::uint32_t kAccentResultSnapshotActive = 1u << 0;
 inline constexpr std::uint32_t kAccentResultReadbackVerified = 1u << 1;
-inline constexpr std::uint32_t kAccentResultNotificationSent = 1u << 2;
+inline constexpr std::uint32_t kAccentResultNotificationQueued = 1u << 2;
+// Backward-compatible name: the bit now means the background refresh was queued.
+inline constexpr std::uint32_t kAccentResultNotificationSent =
+    kAccentResultNotificationQueued;
 inline constexpr std::uint32_t kAccentResultPaletteUpdated = 1u << 3;
 inline constexpr std::uint32_t kAccentResultEffectiveStateVerified = 1u << 4;
 inline constexpr std::uint32_t kAccentResultOwnershipConflict = 1u << 5;

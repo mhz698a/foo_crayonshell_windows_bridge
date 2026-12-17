@@ -38,12 +38,12 @@ The provider deliberately does not change `ColorPrevalence`, `EnableWindowColori
 - RGB input accepts only canonical `#RRGGBB`.
 - The first apply captures the original registry values. Subsequent theme color changes reuse that first snapshot.
 - Registry writes are followed by exact type/byte readback verification.
-- The helper broadcasts `WM_SETTINGCHANGE` for the DWM and Explorer Accent sections and `WM_THEMECHANGED` using bounded `SendMessageTimeoutW` calls.
+- The helper queues `WM_SETTINGCHANGE` (`ImmersiveColorSet`) and `WM_THEMECHANGED` through a background coalescing worker. The worker uses non-blocking `SendNotifyMessageW`; bursts retain only the newest pending RGB/generation, and `StartMenuExperienceHost.exe` is refreshed off the IPC thread. Explorer is never restarted.
 - `DwmGetColorizationColor` is queried after notification when available. Its normalized RGB value is returned as telemetry. A match sets the effective-color diagnostic flag; a difference sets `kAccentResultDwmColorizationMismatch`. Neither a difference nor an unavailable DWM query causes rollback, because the API reports DWM glass composition rather than a universal shell Accent value.
-- A registry write, exact readback mismatch, notification failure or journal failure triggers a best-effort rollback. A successful apply therefore means the owned registry values were written and verified and the shell notifications completed; it does not claim that every Windows surface has been visually validated.
+- A registry write, exact readback mismatch, failure to queue the background refresh or journal failure triggers a best-effort rollback. A successful apply means the owned registry values were written and verified and the shell refresh was accepted by the background worker; it does not mean that Windows has completed delivery or that every surface has repainted.
 - Restore writes the captured type and bytes back, or deletes a value that was originally absent. Successful restore clears the in-memory snapshot; repeated restore is a no-op.
 
-All registry and shell notification work runs in the x64 helper, not in foobar2000's UI thread. No administrator elevation is requested.
+Registry writes, journaling and readback remain synchronous in the x64 helper so IPC acknowledges the committed state. Shell notification delivery and the Start-menu host refresh run on a separate coalescing worker and never hold the IPC request open. No administrator elevation is requested.
 
 ## Protocol and local API
 

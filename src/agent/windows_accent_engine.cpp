@@ -1,4 +1,5 @@
 #include "windows_accent_engine.h"
+#include "../shared/event_log.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <limits>
 #include <string>
 #include <utility>
@@ -122,23 +124,20 @@ DWORD open_current_user_key(
     return ::RegOpenKeyExW(HKEY_CURRENT_USER, path_copy.c_str(), 0, access, &key);
 }
 
-constexpr UINT kSettingsNotificationTimeoutMs = 2000;
-
 bool send_settings_notification(
     UINT message,
     WPARAM wparam,
     LPARAM lparam,
     DWORD& error_code) noexcept {
-    DWORD_PTR ignored_result = 0;
+    // SendNotifyMessageW posts the system notification to other processes
+    // without waiting for their window procedures to finish.
     ::SetLastError(ERROR_SUCCESS);
-    if (!::SendMessageTimeoutW(
-            HWND_BROADCAST, message, wparam, lparam,
-            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            kSettingsNotificationTimeoutMs, &ignored_result)) {
+    if (!::SendNotifyMessageW(HWND_BROADCAST, message, wparam, lparam)) {
         error_code = ::GetLastError();
-        if (error_code == ERROR_SUCCESS) error_code = ERROR_TIMEOUT;
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
         return false;
     }
+    error_code = ERROR_SUCCESS;
     return true;
 }
 
@@ -317,27 +316,118 @@ bool WindowsRegistryStore::erase(
     return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
 }
 
-bool WindowsSettingsNotifier::notify(DWORD& error_code) noexcept {
-    // Deliver the same settings/theme notification sequence observed when
-    // Windows Settings changes Accent. Wait for each responsive top-level
-    // window to process it before the next Accent transaction can begin.
-    // Hung windows are bounded by a short timeout; Explorer is never restarted.
-    DWORD first_error = ERROR_SUCCESS;
-    if (!send_settings_notification(
-            WM_SETTINGCHANGE, 0,
-            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), first_error)
-        || !send_settings_notification(
-            WM_THEMECHANGED, 0, 0, first_error)) {
-        error_code = first_error;
-        return false;
+WindowsSettingsNotifier::WindowsSettingsNotifier() noexcept {
+    try {
+        notification_worker_ = std::thread(
+            &WindowsSettingsNotifier::notification_worker_loop, this);
+    } catch (...) {
+        worker_start_error_ = ERROR_NOT_ENOUGH_MEMORY;
     }
+}
 
-    // StartMenuExperienceHost caches AccentPalette separately from registry
-    // values. Refresh only that host; never restart explorer.exe.
-    restart_start_menu_host();
+WindowsSettingsNotifier::~WindowsSettingsNotifier() {
+    {
+        std::lock_guard<std::mutex> lock(notification_mutex_);
+        stopping_ = true;
+    }
+    notification_condition_.notify_all();
 
+    // Drain the final coalesced refresh before the helper tears down.
+    if (notification_worker_.joinable()) notification_worker_.join();
+}
+
+bool WindowsSettingsNotifier::notify(
+    std::optional<std::uint32_t> requested_rgb,
+    DWORD& error_code) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(notification_mutex_);
+        if (!notification_worker_.joinable() || stopping_) {
+            error_code = worker_start_error_ == ERROR_SUCCESS
+                ? ERROR_OPERATION_ABORTED : worker_start_error_;
+            return false;
+        }
+
+        // Only the newest pending RGB and generation are retained. The worker
+        // broadcasts a refresh signal, so Windows reads the latest committed
+        // registry values rather than replaying intermediate colors.
+        pending_rgb_ = requested_rgb;
+        ++notification_generation_;
+        notification_pending_ = true;
+    }
+    notification_condition_.notify_one();
     error_code = ERROR_SUCCESS;
     return true;
+}
+
+void WindowsSettingsNotifier::notification_worker_loop() noexcept {
+    using namespace std::chrono_literals;
+    std::unique_lock<std::mutex> lock(notification_mutex_);
+
+    for (;;) {
+        notification_condition_.wait(lock, [this] {
+            return stopping_ || notification_pending_;
+        });
+        if (stopping_ && !notification_pending_) return;
+
+        // A short quiet period collapses bursts of Accent updates into one
+        // shell refresh. Every new request restarts the quiet-period deadline.
+        auto batch_generation = notification_generation_;
+        auto quiet_deadline = std::chrono::steady_clock::now() + 35ms;
+        while (!stopping_) {
+            const bool superseded = notification_condition_.wait_until(
+                lock, quiet_deadline, [this, batch_generation] {
+                    return stopping_ || notification_generation_ != batch_generation;
+                });
+            if (stopping_ || !superseded) break;
+            batch_generation = notification_generation_;
+            quiet_deadline = std::chrono::steady_clock::now() + 35ms;
+        }
+
+        const auto requested_rgb = pending_rgb_;
+        notification_pending_ = false;
+        lock.unlock();
+
+        DWORD settings_error = ERROR_SUCCESS;
+        DWORD theme_error = ERROR_SUCCESS;
+        const bool settings_queued = send_settings_notification(
+            WM_SETTINGCHANGE, 0,
+            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), settings_error);
+        const bool theme_queued = send_settings_notification(
+            WM_THEMECHANGED, 0, 0, theme_error);
+
+        bool superseded_by_newer_request = false;
+        {
+            std::lock_guard<std::mutex> state_lock(notification_mutex_);
+            superseded_by_newer_request =
+                notification_pending_ || notification_generation_ != batch_generation;
+        }
+
+        if (settings_queued && theme_queued && !superseded_by_newer_request) {
+            // StartMenuExperienceHost caches AccentPalette separately from
+            // registry values. Refresh it off the IPC thread, never Explorer.
+            restart_start_menu_host();
+        }
+
+        if (!settings_queued || !theme_queued) {
+            const DWORD error = !settings_queued ? settings_error : theme_error;
+            std::array<wchar_t, 160> details{};
+            if (requested_rgb.has_value()) {
+                _snwprintf_s(details.data(), details.size(), _TRUNCATE,
+                    L"Could not queue shell refresh for Accent 0x%06X.",
+                    static_cast<unsigned>(*requested_rgb & 0x00FFFFFFu));
+            } else {
+                _snwprintf_s(details.data(), details.size(), _TRUNCATE,
+                    L"Could not queue shell refresh after Accent restoration.");
+            }
+            event_log::report(
+                event_log::Level::Warning,
+                L"WindowsAgent", L"queue-accent-shell-refresh",
+                error, HRESULT_FROM_WIN32(error), 0, details.data());
+        }
+
+        lock.lock();
+        if (stopping_ && !notification_pending_) return;
+    }
 }
 
 bool WindowsSettingsNotifier::read_effective_color(
@@ -510,7 +600,7 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed && !notifier_.notify(first_error)) {
+    if (changed && !notifier_.notify(std::nullopt, first_error)) {
         error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
         return false;
     }
@@ -858,11 +948,11 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         }
         result.flags |= ipc::kAccentResultReadbackVerified;
 
-        if (!notifier_.notify(error)) {
+        if (!notifier_.notify(result.applied_rgb, error)) {
             rollback(ipc::AccentResultCode::NotificationFailed, error);
             return result;
         }
-        result.flags |= ipc::kAccentResultNotificationSent;
+        result.flags |= ipc::kAccentResultNotificationQueued;
 
         // DwmGetColorizationColor reports the DWM glass-composition color.
         // Windows may expose a colorization value that differs from the
