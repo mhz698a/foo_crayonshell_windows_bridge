@@ -465,7 +465,8 @@ bool AgentProcess::start(
                     accent_request_type, &accent_request, sizeof(accent_request),
                     ipc::MessageType::AccentResult, &accent_response,
                     sizeof(accent_response), error_code)
-                || accent_response.result != ipc::AccentResultCode::Success) {
+                || (!desired_accent_start_taskbar_visible_
+                    && accent_response.result != ipc::AccentResultCode::Success)) {
                 if (error_code == ERROR_SUCCESS) {
                     error_code = accent_response.win32_error != ERROR_SUCCESS
                         ? accent_response.win32_error : ERROR_INVALID_STATE;
