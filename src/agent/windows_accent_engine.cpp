@@ -325,7 +325,7 @@ bool WindowsSettingsNotifier::notify(
     // absent value, fall back to the effective value Windows reports.
     BOOL opaque_blend = FALSE;
     DWORD effective_argb = 0;
-    if (::SUCCEEDED(::DwmGetColorizationColor(&effective_argb, &opaque_blend))) {
+    if (SUCCEEDED(::DwmGetColorizationColor(&effective_argb, &opaque_blend))) {
         if (colorization_argb == 0) colorization_argb = effective_argb;
     }
 
