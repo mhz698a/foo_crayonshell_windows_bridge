@@ -39,6 +39,19 @@ public:
     [[nodiscard]] bool restore_accent(
         ipc::AccentResultPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_windows_appearance_capabilities(
+        ipc::WindowsAppearanceCapabilitiesPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_windows_appearance_status(
+        ipc::WindowsAppearanceStatusPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool apply_windows_appearance(
+        ipc::WindowsAppearanceMode mode, std::uint32_t accent_rgb,
+        ipc::WindowsAppearanceResultPayload& output,
+        unsigned long& error_code) noexcept;
+    [[nodiscard]] bool restore_windows_appearance(
+        ipc::WindowsAppearanceResultPayload& output,
+        unsigned long& error_code) noexcept;
     [[nodiscard]] bool query_taskbar_capabilities(
         ipc::TaskbarCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;
@@ -94,6 +107,10 @@ private:
 
     bool has_desired_accent_ = false;
     RgbColor desired_accent_{};
+    bool has_desired_appearance_ = false;
+    ipc::WindowsAppearanceMode desired_appearance_mode_ =
+        ipc::WindowsAppearanceMode::DarkAccentVisible;
+    std::uint32_t desired_appearance_rgb_ = 0;
     bool has_desired_taskbar_ = false;
     std::uint32_t desired_taskbar_rgb_ = 0;
     std::uint32_t desired_taskbar_alpha_ = 255;
