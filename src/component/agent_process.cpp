@@ -671,6 +671,10 @@ bool AgentProcess::apply_windows_appearance(
     }
     ipc::WindowsAppearanceApplyPayload request{mode, accent_rgb};
     std::lock_guard<std::mutex> lock(mutex_);
+    // The unified appearance session supersedes the legacy independent
+    // Accent/Taskbar desired-state requests. Keep only one restore owner.
+    has_desired_accent_ = false;
+    has_desired_taskbar_ = false;
     desired_appearance_mode_ = mode;
     desired_appearance_rgb_ = accent_rgb;
     has_desired_appearance_ = true;
@@ -685,6 +689,8 @@ bool AgentProcess::restore_windows_appearance(
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     has_desired_appearance_ = false;
+    has_desired_accent_ = false;
+    has_desired_taskbar_ = false;
     return exchange_locked(
         ipc::MessageType::RestoreWindowsAppearance, nullptr, 0,
         ipc::MessageType::WindowsAppearanceResult,
