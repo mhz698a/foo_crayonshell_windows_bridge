@@ -261,7 +261,27 @@ int run_agent(
         }
 
         case MessageType::DisableAccentStartTaskbar: {
-            const auto result = accent.disable_start_taskbar_accent();
+            ipc::AccentApplyPayload payload{};
+            if (!read_all(pipe, &payload, sizeof(payload))) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            if ((payload.rgb & 0xFF000000u) != 0) {
+                ipc::AccentResultPayload invalid{};
+                invalid.result = ipc::AccentResultCode::Unsupported;
+                invalid.win32_error = ERROR_INVALID_PARAMETER;
+                invalid.windows_build = detect_windows_version().build;
+                if (!send_message(pipe, MessageType::AccentResult, &invalid, sizeof(invalid))) {
+                    exit_code = kPipeFailureExitCode;
+                }
+                break;
+            }
+            const RgbColor color{
+                static_cast<std::uint8_t>((payload.rgb >> 16) & 0xff),
+                static_cast<std::uint8_t>((payload.rgb >> 8) & 0xff),
+                static_cast<std::uint8_t>(payload.rgb & 0xff)
+            };
+            const auto result = accent.disable_start_taskbar_accent(color);
             if (!send_message(pipe, MessageType::AccentResult, &result, sizeof(result))) {
                 exit_code = kPipeFailureExitCode;
             }

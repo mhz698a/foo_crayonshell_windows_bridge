@@ -44,7 +44,7 @@ Las claves y nombres de valor son constantes nativas allowlisted. El protocolo n
 - Notifica al shell/aplicaciones mediante el mecanismo validado para Windows.
 - Verifica lectura posterior y resultado efectivo cuando exista una señal fiable.
 
-Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. Antes de aplicar Light, CrayonShell invoca la operación del Accent Engine: fija todos los valores internos RGB y AccentPalette al azul clásico `#0078D7`, establece y verifica `REG_DWORD 0` en `Personalize\\ColorPrevalence`, notifica a Windows y conserva activo el journal original de Accent. Así se elimina el RGB personalizado anterior, mientras Inicio y la barra de tareas siguen sin mostrar el azul. No se pinta un Brush ni se envía el color de la regla.
+Appearance no modifica la preferencia de visibilidad de Accent en Inicio/barra. Antes de aplicar Light, CrayonShell invoca la operación del Accent Engine con el color elegido en la regla `windows-light`: actualiza todos los valores internos RGB y las ocho entradas de AccentPalette, establece y verifica `REG_DWORD 0` en `Personalize\\ColorPrevalence`, notifica a Windows y conserva activo el journal original de Accent. Así el sistema mantiene el Accent seleccionado, pero Inicio y la barra de tareas no lo muestran.
 
 ## No solapamiento con Windows Accent Engine
 
@@ -54,7 +54,7 @@ El Accent Engine existente conserva la propiedad de los valores relacionados con
 
 Este valor controla el uso del Accent en Inicio/barra de tareas y ya forma parte del journal de Accent.
 
-Para la modalidad Windows Light, el Accent Engine reemplaza primero todos los valores RGB administrados y las ocho entradas de AccentPalette por el azul clásico de Windows `#0078D7` (RGB 0,120,215), y establece `Personalize\\ColorPrevalence` en `REG_DWORD 0`. El tono clásico está documentado por Microsoft para `WindowColor=Automatic` como `0xff0078d7`: https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-themes-windowcolor. De este modo, los valores internos ya no conservan el color personalizado del tema anterior, pero Inicio y la barra de tareas no lo muestran mientras ColorPrevalence siga en cero. La operación no restaura ni elimina el journal: conserva la instantánea original exacta y cambia únicamente los valores esperados administrados por Accent. Antes de escribir comprueba que ningún valor haya sido modificado externamente durante la sesión; tras escribir verifica lectura posterior de todos los valores y envía la notificación de configuración de Windows. Un conflicto externo o una lectura/escritura no verificable bloquea la transición a Light. Al salir de la sesión administrada, la restauración ownership-aware devuelve los datos originales o elimina los valores que estaban ausentes.
+Para la modalidad Windows Light, el Accent Engine aplica el color configurado por el usuario en CrayonShell a todos los valores RGB administrados y las ocho entradas de AccentPalette, y establece `Personalize\\ColorPrevalence` en `REG_DWORD 0`. El valor interno conserva el Accent elegido para proyectos que lo consultan, pero Inicio y la barra de tareas no lo muestran mientras ColorPrevalence siga en cero. La operación no restaura ni elimina el journal: conserva la instantánea original exacta y cambia únicamente los valores esperados administrados por Accent. Antes de escribir comprueba que ningún valor haya sido modificado externamente durante la sesión; tras escribir verifica lectura posterior de todos los valores y envía la notificación de configuración de Windows. Un conflicto externo o una lectura/escritura no verificable bloquea la transición a Light. Al salir de la sesión administrada, la restauración ownership-aware devuelve los datos originales o elimina los valores que estaban ausentes.
 
 La evidencia de la interfaz de Windows 11 está en Configuración → Personalización → Colores: **Mostrar color de énfasis en Inicio y la barra de tareas** solo está disponible con modo oscuro o personalizado. Microsoft Support: https://support.microsoft.com/en-us/windows/experience/personalization/personalize-your-colors-in-windows.
 
@@ -86,7 +86,7 @@ Durante una sesión activa, cambiar de Dark a Light o de Light a Dark actualiza 
 CrayonShell coordina los dos motores en serie:
 
 - **Custom color:** Appearance aplica Dark y, después de confirmarlo, Accent aplica el color y activa su preferencia de Inicio/barra.
-- **Windows light:** Accent aplica el azul clásico `#0078D7` a los valores RGB y a `AccentPalette`, mantiene `Personalize\\ColorPrevalence=0`, confirma lectura posterior de todo el conjunto y notificación, y conserva su journal. Después Appearance aplica Light. La barra y el menú Inicio no muestran ese azul mientras la preferencia siga desactivada.
+- **Windows light:** Accent aplica el color elegido para esa regla a los valores RGB y a `AccentPalette`, mantiene `Personalize\\ColorPrevalence=0`, confirma lectura posterior de todo el conjunto y notificación, y conserva su journal. Después Appearance aplica Light. La barra y el menú Inicio no muestran ese color mientras la preferencia siga desactivada.
 - **Light → Custom color:** Appearance aplica Dark y, después de confirmarlo, Accent reutiliza el mismo journal, vuelve a activar la preferencia y aplica el color sin reemplazar la instantánea original.
 - **Default / sin regla / opt-out:** Accent restaura primero su journal (incluido el valor original de ColorPrevalence); Appearance restaura después.
 - **Cambio de modalidad:** se conservan las instantáneas originales de Appearance y Accent durante toda la sesión.
@@ -103,7 +103,7 @@ Añadir operaciones tipadas al protocolo existente, con versión compatible y ta
 - Restaurar Appearance.
 - Suspender el color de énfasis de Inicio/barra mediante Accent Engine, conservando su journal original.
 
-La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, una operación sin parámetros que aplica el azul clásico `#0078D7` al conjunto de valores Accent y mantiene `Personalize\\ColorPrevalence=0` usando el journal de Accent ya existente.
+La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, que recibe `{ "color": "#RRGGBB" }`, aplica ese color al conjunto de valores Accent y mantiene `Personalize\\ColorPrevalence=0` usando el journal de Accent ya existente.
 
 La operación debe diferenciar:
 - Aplicación confirmada.

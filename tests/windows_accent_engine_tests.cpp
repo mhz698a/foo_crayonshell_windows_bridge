@@ -365,26 +365,26 @@ bool run_windows_accent_engine_tests() {
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
         "subsequent color updates should reuse the durable original baseline");
 
-    const auto suspended_for_light = engine.disable_start_taskbar_accent();
+    const auto suspended_for_light = engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         suspended_for_light.result == craybridge::windows::ipc::AccentResultCode::Success
-            && suspended_for_light.applied_rgb == 0x0078D7u
+            && suspended_for_light.applied_rgb == 0x00123456u
             && (suspended_for_light.flags
                 & craybridge::windows::ipc::kAccentResultReadbackVerified) != 0
             && (suspended_for_light.flags
                 & craybridge::windows::ipc::kAccentResultNotificationSent) != 0,
-        "Light transition should apply the classic Windows blue Accent, verify readback and notify Windows");
+        "Light transition should apply the selected hidden Accent, verify readback and notify Windows");
     passed &= expect(
         get_dword(registry, personalize, L"ColorPrevalence") == 0,
         "Light transition must keep the Start/taskbar Accent preference disabled");
     passed &= expect(
-        get_dword(registry, dwm, L"AccentColor") == 0xFFD77800u
-            && get_dword(registry, dwm, L"ColorizationColor") == 0xC40078D7u
-            && get_dword(registry, dwm, L"ColorizationAfterglow") == 0xC40078D7u
-            && get_dword(registry, explorer, L"AccentColorMenu") == 0xFFD77800u
-            && get_dword(registry, explorer, L"StartColorMenu") == 0xFFD77800u
+        get_dword(registry, dwm, L"AccentColor") == 0xFF563412u
+            && get_dword(registry, dwm, L"ColorizationColor") == 0xC4123456u
+            && get_dword(registry, dwm, L"ColorizationAfterglow") == 0xC4123456u
+            && get_dword(registry, explorer, L"AccentColorMenu") == 0xFF563412u
+            && get_dword(registry, explorer, L"StartColorMenu") == 0xFF563412u
             && get_dword(registry, desktop, L"AutoColorization") == 0,
-        "Light transition must replace every old Accent color value with classic Windows blue");
+        "Light transition must apply the selected Accent to every internal color value");
     const auto light_palette = registry.values.find({explorer, L"AccentPalette"});
     bool light_palette_matches = light_palette != registry.values.end()
         && light_palette->second.type == REG_BINARY
@@ -392,14 +392,14 @@ bool run_windows_accent_engine_tests() {
     if (light_palette_matches) {
         for (std::size_t offset = 0; offset < 32; offset += 4) {
             light_palette_matches = light_palette_matches
-                && light_palette->second.data[offset] == 0x00
-                && light_palette->second.data[offset + 1] == 0x78
-                && light_palette->second.data[offset + 2] == 0xD7
+                && light_palette->second.data[offset] == 0x12
+                && light_palette->second.data[offset + 1] == 0x34
+                && light_palette->second.data[offset + 2] == 0x56
                 && light_palette->second.data[offset + 3] == 0xff;
         }
     }
     passed &= expect(light_palette_matches,
-        "Light transition must replace every AccentPalette entry with classic Windows blue");
+        "Light transition must apply the selected color to all AccentPalette entries");
     passed &= expect(
         get_dword(registry, dwm, L"ColorPrevalence") == 1
             && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
@@ -448,19 +448,19 @@ bool run_windows_accent_engine_tests() {
         {10, 0, 26100, VER_NT_WORKSTATION});
     passed &= expect(light_only_engine.recover_pending(recovery_error),
         "Light-only session should initialize Accent recovery");
-    const auto light_only_result = light_only_engine.disable_start_taskbar_accent();
+    const auto light_only_result = light_only_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         light_only_result.result == craybridge::windows::ipc::AccentResultCode::Success
-            && light_only_result.applied_rgb == 0x0078D7u
+            && light_only_result.applied_rgb == 0x00123456u
             && get_dword(light_only_registry, personalize, L"ColorPrevalence") == 0
-            && get_dword(light_only_registry, dwm, L"AccentColor") == 0xFFD77800u
-            && get_dword(light_only_registry, explorer, L"AccentColorMenu") == 0xFFD77800u
+            && get_dword(light_only_registry, dwm, L"AccentColor") == 0xFF563412u
+            && get_dword(light_only_registry, explorer, L"AccentColorMenu") == 0xFF563412u
             && get_dword(light_only_registry, desktop, L"AutoColorization") == 0
             && !light_only_registry.writes.empty()
             && light_only_registry.writes.front()
                 == RegistryKey{personalize, L"ColorPrevalence"}
             && light_only_journal.data.accent_active,
-        "Light-only session should journal and replace the previous Accent with hidden Windows blue");
+        "Light-only session should journal and apply the selected Accent while keeping it hidden");
     const auto light_only_restore = light_only_engine.restore();
     passed &= expect(
         light_only_restore.result == craybridge::windows::ipc::AccentResultCode::Success
@@ -479,13 +479,13 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(missing_preference_engine.recover_pending(recovery_error),
         "missing Start/taskbar preference journal should initialize");
     const auto missing_preference_apply =
-        missing_preference_engine.disable_start_taskbar_accent();
+        missing_preference_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         missing_preference_apply.result == craybridge::windows::ipc::AccentResultCode::Success
-            && missing_preference_apply.applied_rgb == 0x0078D7u
+            && missing_preference_apply.applied_rgb == 0x00123456u
             && get_dword(missing_preference_registry, personalize, L"ColorPrevalence") == 0
-            && get_dword(missing_preference_registry, dwm, L"AccentColor") == 0xFFD77800u,
-        "Light-only session should create a temporary DWORD and install the hidden blue Accent when the preference was absent");
+            && get_dword(missing_preference_registry, dwm, L"AccentColor") == 0xFF563412u,
+        "Light-only session should create a temporary DWORD and install the selected hidden Accent when the preference was absent");
     const auto missing_preference_restore = missing_preference_engine.restore();
     passed &= expect(
         missing_preference_restore.result == craybridge::windows::ipc::AccentResultCode::Success
@@ -508,7 +508,7 @@ bool run_windows_accent_engine_tests() {
         conflict_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
         "Accent suspension conflict setup should apply a custom Accent");
     suspension_conflict_registry.values[{personalize, L"ColorPrevalence"}] = dword(2);
-    const auto suspension_conflict = suspension_conflict_engine.disable_start_taskbar_accent();
+    const auto suspension_conflict = suspension_conflict_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         suspension_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
             && (suspension_conflict.flags
@@ -533,7 +533,7 @@ bool run_windows_accent_engine_tests() {
         "Accent RGB conflict setup should apply a custom color");
     accent_rgb_conflict_registry.values[{dwm, L"AccentColor"}] = dword(0xFFABCDEFu);
     const auto accent_rgb_conflict =
-        accent_rgb_conflict_engine.disable_start_taskbar_accent();
+        accent_rgb_conflict_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         accent_rgb_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
             && (accent_rgb_conflict.flags
@@ -650,13 +650,13 @@ bool run_windows_accent_engine_tests() {
     light_write_failure_registry.fail_on_write_number =
         light_write_failure_registry.write_calls + 4;
     const auto light_write_failure =
-        light_write_failure_engine.disable_start_taskbar_accent();
+        light_write_failure_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
     passed &= expect(
         light_write_failure.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed
             && equal_registry(
                 light_write_failure_registry.values, light_write_failure_original)
             && !light_write_failure_journal.data.accent_active,
-        "a later Accent write failure must roll back the partial blue update and preserve the original baseline");
+        "a later Accent write failure must roll back the partial hidden-color update and preserve the original baseline");
 
     FakeRegistry mismatch_registry;
     seed_registry(mismatch_registry);

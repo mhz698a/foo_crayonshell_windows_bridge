@@ -581,15 +581,16 @@ http::Response handle_request(
 
     if (request.method == "POST"
         && request.target == "/api/v1/accent/disable-start-taskbar") {
-        if (!request.body.empty() && request.body != "{}") {
+        RgbColor color{};
+        if (!parse_accent_body(request.body, color)) {
             return {400, error_json(
                 "INVALID_REQUEST_BODY",
-                "The Accent suspension endpoint accepts an empty JSON object only.")};
+                "The Accent visibility endpoint requires a solid #RRGGBB color.")};
         }
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        if (!agent.disable_accent_start_taskbar(result, error)) {
+        if (!agent.disable_accent_start_taskbar(color, result, error)) {
             return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Start/taskbar Accent suspension request.",

@@ -44,9 +44,12 @@ bool run_ipc_protocol_tests() {
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload));
     passed &= expect(is_valid_frame(frame), "accent result response size should pass");
 
-    frame = make_frame(MessageType::DisableAccentStartTaskbar);
+    frame = make_frame(MessageType::DisableAccentStartTaskbar, sizeof(AccentApplyPayload));
     passed &= expect(is_valid_frame(frame),
-        "Start/taskbar Accent suspension should use an empty request");
+        "hidden Start/taskbar Accent request should carry the selected RGB color");
+    frame = make_frame(MessageType::DisableAccentStartTaskbar);
+    passed &= expect(!is_valid_frame(frame),
+        "hidden Start/taskbar Accent request must reject an empty payload");
 
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect accent result payload size must fail");

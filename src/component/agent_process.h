@@ -53,6 +53,7 @@ public:
         ipc::AccentResultPayload& output,
         unsigned long& error_code) noexcept;
     [[nodiscard]] bool disable_accent_start_taskbar(
+        RgbColor color,
         ipc::AccentResultPayload& output,
         unsigned long& error_code) noexcept;
     [[nodiscard]] bool query_taskbar_capabilities(
@@ -112,6 +113,7 @@ private:
     ipc::AppearanceMode desired_appearance_mode_ = ipc::AppearanceMode::Unknown;
     bool has_desired_accent_ = false;
     RgbColor desired_accent_{};
+    bool desired_accent_start_taskbar_visible_ = true;
     bool has_desired_taskbar_ = false;
     std::uint32_t desired_taskbar_rgb_ = 0;
     std::uint32_t desired_taskbar_alpha_ = 255;

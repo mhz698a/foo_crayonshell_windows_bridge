@@ -7,7 +7,7 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 4;
+inline constexpr std::uint16_t kProtocolMinor = 5;
 inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
 inline constexpr std::uint32_t kVariablePayloadSize =
     (std::numeric_limits<std::uint32_t>::max)();
@@ -298,7 +298,6 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
     case MessageType::Acknowledgement:
     case MessageType::QueryAccentCapabilities:
     case MessageType::RestoreAccent:
-    case MessageType::DisableAccentStartTaskbar:
     case MessageType::QueryTaskbarCapabilities:
     case MessageType::RestoreTaskbarTint:
     case MessageType::QueryTaskbarStatus:
@@ -312,6 +311,7 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
     case MessageType::AccentCapabilities:
         return sizeof(AccentCapabilitiesPayload);
     case MessageType::ApplyAccent:
+    case MessageType::DisableAccentStartTaskbar:
         return sizeof(AccentApplyPayload);
     case MessageType::AccentResult:
         return sizeof(AccentResultPayload);

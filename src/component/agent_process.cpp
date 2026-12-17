@@ -458,10 +458,18 @@ bool AgentProcess::start(
                 | (static_cast<std::uint32_t>(desired_accent_.green) << 8)
                 | static_cast<std::uint32_t>(desired_accent_.blue);
             ipc::AccentResultPayload accent_response{};
+            const auto accent_request_type = desired_accent_start_taskbar_visible_
+                ? ipc::MessageType::ApplyAccent
+                : ipc::MessageType::DisableAccentStartTaskbar;
             if (!exchange_locked(
-                    ipc::MessageType::ApplyAccent, &accent_request, sizeof(accent_request),
+                    accent_request_type, &accent_request, sizeof(accent_request),
                     ipc::MessageType::AccentResult, &accent_response,
-                    sizeof(accent_response), error_code)) {
+                    sizeof(accent_response), error_code)
+                || accent_response.result != ipc::AccentResultCode::Success) {
+                if (error_code == ERROR_SUCCESS) {
+                    error_code = accent_response.win32_error != ERROR_SUCCESS
+                        ? accent_response.win32_error : ERROR_INVALID_STATE;
+                }
                 stop_locked();
                 return false;
             }
@@ -633,6 +641,7 @@ bool AgentProcess::apply_accent(
     std::lock_guard<std::mutex> lock(mutex_);
     desired_accent_ = color;
     has_desired_accent_ = true;
+    desired_accent_start_taskbar_visible_ = true;
     return exchange_locked(
         ipc::MessageType::ApplyAccent, &request, sizeof(request),
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
@@ -643,17 +652,27 @@ bool AgentProcess::restore_accent(
     unsigned long& error_code) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     has_desired_accent_ = false;
+    desired_accent_start_taskbar_visible_ = true;
     return exchange_locked(
         ipc::MessageType::RestoreAccent, nullptr, 0,
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
 }
 
 bool AgentProcess::disable_accent_start_taskbar(
+    RgbColor color,
     ipc::AccentResultPayload& output,
     unsigned long& error_code) noexcept {
+    ipc::AccentApplyPayload request{};
+    request.rgb =
+        (static_cast<std::uint32_t>(color.red) << 16)
+        | (static_cast<std::uint32_t>(color.green) << 8)
+        | static_cast<std::uint32_t>(color.blue);
     std::lock_guard<std::mutex> lock(mutex_);
+    desired_accent_ = color;
+    has_desired_accent_ = true;
+    desired_accent_start_taskbar_visible_ = false;
     return exchange_locked(
-        ipc::MessageType::DisableAccentStartTaskbar, nullptr, 0,
+        ipc::MessageType::DisableAccentStartTaskbar, &request, sizeof(request),
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
 }
 
