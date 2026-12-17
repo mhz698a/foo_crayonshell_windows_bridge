@@ -32,6 +32,9 @@ public:
     [[nodiscard]] bool query_accent_capabilities(
         ipc::AccentCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool query_accent_diagnostics(
+        ipc::AccentDiagnosticsPayload& output,
+        unsigned long& error_code) noexcept;
     [[nodiscard]] bool query_appearance_capabilities(
         ipc::AppearanceCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;

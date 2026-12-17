@@ -630,6 +630,15 @@ bool AgentProcess::query_accent_capabilities(
         ipc::MessageType::AccentCapabilities, &output, sizeof(output), error_code);
 }
 
+bool AgentProcess::query_accent_diagnostics(
+    ipc::AccentDiagnosticsPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryAccentDiagnostics, nullptr, 0,
+        ipc::MessageType::AccentDiagnostics, &output, sizeof(output), error_code);
+}
+
 bool AgentProcess::apply_accent(
     RgbColor color,
     ipc::AccentResultPayload& output,

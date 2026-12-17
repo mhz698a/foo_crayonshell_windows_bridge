@@ -224,6 +224,15 @@ int run_agent(
             break;
         }
 
+        case MessageType::QueryAccentDiagnostics: {
+            const auto diagnostics = notifier.get_diagnostics();
+            if (!send_message(pipe, MessageType::AccentDiagnostics,
+                    &diagnostics, sizeof(diagnostics))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
         case MessageType::ApplyAccent: {
             ipc::AccentApplyPayload payload{};
             if (!read_all(pipe, &payload, sizeof(payload))) {
