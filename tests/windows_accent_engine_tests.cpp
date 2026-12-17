@@ -646,6 +646,35 @@ bool run_windows_accent_engine_tests() {
             && (ownership_restore.flags
                 & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0,
         "restore should report that a registry value was changed externally");
+
+    bool trace_preserved_external_value = false;
+    bool trace_restored_registry_value = false;
+    for (std::uint32_t index = 0;
+         index < ownership_restore.diagnostic_step_count
+             && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity;
+         ++index) {
+        const auto& step = ownership_restore.diagnostic_steps[index];
+        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
+            step.stage);
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::OwnershipCheck
+            && step.target_index == 0u
+            && step.status == static_cast<std::uint32_t>(
+                craybridge::windows::ipc::AccentDiagnosticStatus::Skipped)
+            && step.actual_dword == 0xFFABCDEFu) {
+            trace_preserved_external_value = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryReadback
+            && step.target_index == 1u
+            && step.status == static_cast<std::uint32_t>(
+                craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded)
+            && step.actual_dword == 0xC4112233u) {
+            trace_restored_registry_value = true;
+        }
+    }
+    passed &= expect(trace_preserved_external_value,
+        "restore trace should identify an externally changed registry value that was preserved");
+    passed &= expect(trace_restored_registry_value,
+        "restore trace should identify another registry value restored and read back successfully");
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
         "restore must preserve a value no longer owned by the bridge");
@@ -695,6 +724,33 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         write_failure_result.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed,
         "registry write error should be reported after journal rollback");
+
+    bool trace_identified_failed_write = false;
+    bool trace_identified_rollback = false;
+    for (std::uint32_t index = 0;
+         index < write_failure_result.diagnostic_step_count
+             && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity;
+         ++index) {
+        const auto& step = write_failure_result.diagnostic_steps[index];
+        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
+            step.stage);
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryWrite
+            && step.target_index == 0u
+            && step.status == static_cast<std::uint32_t>(
+                craybridge::windows::ipc::AccentDiagnosticStatus::Failed)
+            && step.win32_error == ERROR_ACCESS_DENIED) {
+            trace_identified_failed_write = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::Rollback
+            && step.status == static_cast<std::uint32_t>(
+                craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded)) {
+            trace_identified_rollback = true;
+        }
+    }
+    passed &= expect(trace_identified_failed_write,
+        "failed registry write trace should expose its target and Win32 error");
+    passed &= expect(trace_identified_rollback,
+        "failed Accent apply trace should report its rollback result");
     passed &= expect(
         equal_registry(write_failure_registry.values, write_failure_original)
             && !write_failure_journal.data.accent_active,
