@@ -569,6 +569,11 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
+    return apply(color, true);
+}
+
+ipc::AccentResultPayload WindowsAccentEngine::apply(
+    RgbColor color, bool show_start_taskbar) noexcept {
     ipc::AccentResultPayload result{};
     result.windows_build = version_.build;
     result.applied_rgb =
@@ -692,7 +697,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
             // Windows 11 "Show accent color on Start and taskbar".
             // Do not change DWM\\ColorPrevalence (title bars/window borders).
             {kPersonalizeKey, L"ColorPrevalence", {},
-                make_dword_value(1)},
+                make_dword_value(show_start_taskbar ? 1u : 0u)},
             // Start surfaces consume this independent eight-entry RGBA palette.
             {kExplorerAccentKey, L"AccentPalette", {},
                 make_accent_palette(color)}
@@ -794,193 +799,9 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::disable_start_taskbar_accent() noexcept {
-    ipc::AccentResultPayload result{};
-    result.windows_build = version_.build;
-
-    if (!recovery_ready_) {
-        result.result = ipc::AccentResultCode::RestoreFailed;
-        result.win32_error = ERROR_INVALID_STATE;
-        return result;
-    }
-
-    const auto capability = capabilities();
-    if ((capability.flags & ipc::kAccentCapabilitySupported) == 0) {
-        result.result = ipc::AccentResultCode::Unsupported;
-        result.win32_error = ERROR_NOT_SUPPORTED;
-        return result;
-    }
-
-    DWORD error = ERROR_SUCCESS;
-    RecoveryJournalData data;
-    if (!journal_.load(data, error)) {
-        result.result = ipc::AccentResultCode::RestoreFailed;
-        result.win32_error = error;
-        return result;
-    }
-
-    const bool had_active_journal = data.accent_active;
-    try {
-        if (had_active_journal && !validate_journal(data)) {
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = ERROR_INVALID_DATA;
-            return result;
-        }
-        if (!had_active_journal) data.accent_entries.clear();
-
-        // Upgrade older journals and create a restorable snapshot when Light
-        // mode is the first preset applied in this session. Untouched values
-        // keep expected == original, so recovery never claims their writes.
-        data.accent_entries.reserve(kAccentTargets.size());
-        for (const auto& target : kAccentTargets) {
-            const auto found = std::find_if(
-                data.accent_entries.begin(), data.accent_entries.end(),
-                [&target](const RecoveryJournalEntry& entry) {
-                    return entry.key_path == target.key
-                        && entry.value_name == target.name;
-                });
-            if (found != data.accent_entries.end()) continue;
-
-            RecoveryJournalEntry entry;
-            entry.key_path = target.key;
-            entry.value_name = target.name;
-            if (!registry_.read(entry.key_path, entry.value_name, entry.original, error)) {
-                result.result = ipc::AccentResultCode::RegistryReadFailed;
-                result.win32_error = error;
-                return result;
-            }
-            entry.expected = entry.original;
-            data.accent_entries.push_back(std::move(entry));
-        }
-
-        RecoveryJournalData validation_data = data;
-        validation_data.accent_active = true;
-        if (!validate_journal(validation_data)) {
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = ERROR_INVALID_DATA;
-            return result;
-        }
-
-        for (const auto& entry : data.accent_entries) {
-            RegistryValue current;
-            if (!registry_.read(
-                    entry.key_path, entry.value_name, current, error)) {
-                result.result = ipc::AccentResultCode::RegistryReadFailed;
-                result.win32_error = error;
-                return result;
-            }
-            if (!same_value(current, entry.expected)
-                && !same_value(current, entry.original)) {
-                result.result = ipc::AccentResultCode::RestoreFailed;
-                result.win32_error = ERROR_REVISION_MISMATCH;
-                result.flags |= ipc::kAccentResultOwnershipConflict;
-                return result;
-            }
-        }
-
-        const auto prevalence = std::find_if(
-            data.accent_entries.begin(), data.accent_entries.end(),
-            [](const RecoveryJournalEntry& entry) {
-                return entry.key_path == kPersonalizeKey
-                    && entry.value_name == L"ColorPrevalence";
-            });
-        if (prevalence == data.accent_entries.end()) {
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = ERROR_INVALID_DATA;
-            return result;
-        }
-
-        const auto previous_data = data;
-        const auto previous_prevalence = std::find_if(
-            previous_data.accent_entries.begin(), previous_data.accent_entries.end(),
-            [](const RecoveryJournalEntry& entry) {
-                return entry.key_path == kPersonalizeKey
-                    && entry.value_name == L"ColorPrevalence";
-            });
-        if (previous_prevalence == previous_data.accent_entries.end()) {
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = ERROR_INVALID_DATA;
-            return result;
-        }
-
-        const RegistryValue disabled_value = make_dword_value(0);
-        prevalence->expected = disabled_value;
-        data.accent_active = true;
-        if (!journal_.save(data, error)) {
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = error;
-            return result;
-        }
-
-        RegistryValue current_prevalence;
-        if (!registry_.read(
-                kPersonalizeKey, L"ColorPrevalence", current_prevalence, error)) {
-            result.result = ipc::AccentResultCode::RegistryReadFailed;
-            result.win32_error = error;
-            return result;
-        }
-        if (!same_value(current_prevalence, previous_prevalence->expected)
-            && !same_value(current_prevalence, previous_prevalence->original)) {
-            const bool reverted = had_active_journal
-                ? journal_.save(previous_data, error)
-                : journal_.clear(error);
-            if (!reverted) recovery_ready_ = false;
-            result.result = ipc::AccentResultCode::RestoreFailed;
-            result.win32_error = ERROR_REVISION_MISMATCH;
-            result.flags |= ipc::kAccentResultOwnershipConflict;
-            return result;
-        }
-
-        const bool changed = !same_value(current_prevalence, disabled_value);
-        if (changed && !registry_.write(
-                kPersonalizeKey, L"ColorPrevalence",
-                disabled_value.type, disabled_value.data.data(),
-                disabled_value.data.size(), error)) {
-            RegistryValue observed;
-            DWORD read_error = ERROR_SUCCESS;
-            const bool read_ok = registry_.read(
-                kPersonalizeKey, L"ColorPrevalence", observed, read_error);
-            if (!read_ok) {
-                // The write outcome is unknown. Keep the committed recovery
-                // journal and fail closed until the registry can be inspected.
-                recovery_ready_ = false;
-            } else if (!same_value(observed, disabled_value)) {
-                const bool reverted = had_active_journal
-                    ? journal_.save(previous_data, read_error)
-                    : journal_.clear(read_error);
-                if (!reverted) recovery_ready_ = false;
-            }
-            result.result = ipc::AccentResultCode::RegistryWriteFailed;
-            result.win32_error = error;
-            return result;
-        }
-
-        RegistryValue readback;
-        if (!registry_.read(
-                kPersonalizeKey, L"ColorPrevalence", readback, error)
-            || !same_value(readback, disabled_value)) {
-            result.result = ipc::AccentResultCode::ReadbackMismatch;
-            result.win32_error = error == ERROR_SUCCESS ? ERROR_INVALID_DATA : error;
-            return result;
-        }
-        result.flags |= ipc::kAccentResultSnapshotActive
-            | ipc::kAccentResultReadbackVerified;
-
-        if (!notifier_.notify(error)) {
-            result.result = ipc::AccentResultCode::NotificationFailed;
-            result.win32_error = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
-            return result;
-        }
-
-        result.flags |= ipc::kAccentResultNotificationSent;
-        result.result = ipc::AccentResultCode::Success;
-        result.win32_error = ERROR_SUCCESS;
-        return result;
-    } catch (...) {
-        recovery_ready_ = false;
-        result.result = ipc::AccentResultCode::RegistryWriteFailed;
-        result.win32_error = ERROR_NOT_ENOUGH_MEMORY;
-        return result;
-    }
+    // Windows' classic default Accent blue. Keep the underlying Accent values
+    // neutralized while ColorPrevalence remains disabled for Start/taskbar.
+    return apply(RgbColor{0x00, 0x78, 0xD7}, false);
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
