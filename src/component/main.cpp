@@ -523,16 +523,6 @@ http::Response handle_request(
                 "The Windows helper did not complete the Windows appearance request.",
                 error)};
         }
-        if (result.result != ipc::WindowsAppearanceResultCode::Success) {
-            const unsigned int status = result.result == ipc::WindowsAppearanceResultCode::Unsupported
-                ? 409 : 503;
-            return {
-                status,
-                std::string("{\"success\":false,\"status\":\"")
-                    + appearance_result_name(result.result)
-                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
-            };
-        }
         char requested_color[8]{};
         std::snprintf(requested_color, sizeof(requested_color), "#%06X",
             static_cast<unsigned int>(result.requested_rgb & 0x00ffffffu));
@@ -546,6 +536,28 @@ http::Response handle_request(
             (result.flags & ipc::kWindowsAppearanceResultTaskbarAccentSuppressed) != 0;
         const bool ownership_conflict =
             (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
+        if (result.result != ipc::WindowsAppearanceResultCode::Success) {
+            const unsigned int status = result.result == ipc::WindowsAppearanceResultCode::Unsupported
+                ? 409 : 503;
+            return {
+                status,
+                std::string("{\"success\":false,\"status\":\"")
+                    + appearance_result_name(result.result)
+                    + "\",\"mode\":\"" + appearance_mode_name(result.requested_mode)
+                    + "\",\"accentColor\":\"" + requested_color
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"resultFlags\":" + std::to_string(result.flags)
+                    + ",\"appsUseLightTheme\":" + std::to_string(result.apps_use_light_theme)
+                    + ",\"systemUsesLightTheme\":" + std::to_string(result.system_uses_light_theme)
+                    + ",\"taskbarAccentVisible\":"
+                    + (result.taskbar_accent_visible != 0 ? "true" : "false")
+                    + ",\"readbackVerified\":" + (readback ? "true" : "false")
+                    + ",\"notificationSent\":" + (notified ? "true" : "false")
+                    + ",\"sessionActive\":" + (snapshot ? "true" : "false")
+                    + ",\"taskbarAccentSuppressed\":" + (taskbar_suppressed ? "true" : "false")
+                    + ",\"externalChangesPreserved\":" + (ownership_conflict ? "true" : "false") + "}"
+            };
+        }
         return {
             200,
             std::string("{\"success\":true,\"status\":\"applied\",\"mode\":\"")
@@ -578,18 +590,21 @@ http::Response handle_request(
                 "The Windows helper did not complete the Windows appearance restoration.",
                 error)};
         }
+        const bool external_changes =
+            (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
+        const bool notified =
+            (result.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0;
         if (result.result != ipc::WindowsAppearanceResultCode::Success) {
             return {
                 503,
                 std::string("{\"success\":false,\"status\":\"")
                     + appearance_result_name(result.result)
-                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"resultFlags\":" + std::to_string(result.flags)
+                    + ",\"notificationSent\":" + (notified ? "true" : "false")
+                    + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false") + "}"
             };
         }
-        const bool external_changes =
-            (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
-        const bool notified =
-            (result.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0;
         return {
             200,
             std::string("{\"success\":true,\"status\":\"")
