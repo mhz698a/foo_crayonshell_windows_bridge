@@ -692,42 +692,99 @@ bool WindowsAccentEngine::validate_journal(
 bool WindowsAccentEngine::restore_journal(
     DWORD& error_code,
     bool& ownership_conflict,
-    bool& changed) noexcept {
+    bool& changed,
+    ipc::AccentResultPayload* diagnostics) noexcept {
     ownership_conflict = false;
     changed = false;
 
+    const auto record = [diagnostics](
+        ipc::AccentDiagnosticStage stage,
+        std::uint32_t target_index,
+        ipc::AccentDiagnosticStatus status,
+        DWORD step_error,
+        AccentDiagnosticClock::time_point started,
+        const RegistryValue* expected = nullptr,
+        const RegistryValue* actual = nullptr) noexcept {
+        if (diagnostics) {
+            append_accent_diagnostic_step(*diagnostics, stage, target_index,
+                status, step_error, started, expected, actual);
+        }
+    };
+
     RecoveryJournalData data;
-    if (!journal_.load(data, error_code)) return false;
+    auto step_started = AccentDiagnosticClock::now();
+    if (!journal_.load(data, error_code)) {
+        record(ipc::AccentDiagnosticStage::JournalLoad,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error_code, step_started);
+        return false;
+    }
+    record(ipc::AccentDiagnosticStage::JournalLoad,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, step_started);
+
     if (!data.accent_active) {
+        record(ipc::AccentDiagnosticStage::RestoreJournal,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Skipped,
+            ERROR_SUCCESS, AccentDiagnosticClock::now());
         error_code = ERROR_SUCCESS;
         return true;
     }
+
+    step_started = AccentDiagnosticClock::now();
     if (!validate_journal(data)) {
+        record(ipc::AccentDiagnosticStage::JournalValidation,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            ERROR_INVALID_DATA, step_started);
         error_code = ERROR_INVALID_DATA;
         return false;
     }
+    record(ipc::AccentDiagnosticStage::JournalValidation,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, step_started);
 
     bool success = true;
     DWORD first_error = ERROR_SUCCESS;
     for (const auto& entry : data.accent_entries) {
+        const auto target_index = accent_target_index(entry.key_path, entry.value_name);
         RegistryValue current;
         DWORD current_error = ERROR_SUCCESS;
+        step_started = AccentDiagnosticClock::now();
         if (!registry_.read(
                 entry.key_path, entry.value_name, current, current_error)) {
+            record(ipc::AccentDiagnosticStage::OwnershipCheck,
+                target_index, ipc::AccentDiagnosticStatus::Failed,
+                current_error, step_started, &entry.expected, &current);
             success = false;
             if (first_error == ERROR_SUCCESS) first_error = current_error;
             continue;
         }
 
         if (same_value(current, entry.expected)) {
-            if (same_value(current, entry.original)) continue;
+            record(ipc::AccentDiagnosticStage::OwnershipCheck,
+                target_index, ipc::AccentDiagnosticStatus::Succeeded,
+                ERROR_SUCCESS, step_started, &entry.expected, &current);
+            if (same_value(current, entry.original)) {
+                record(ipc::AccentDiagnosticStage::RegistryWrite,
+                    target_index, ipc::AccentDiagnosticStatus::Skipped,
+                    ERROR_SUCCESS, AccentDiagnosticClock::now(),
+                    &entry.original, &current);
+                continue;
+            }
 
+            step_started = AccentDiagnosticClock::now();
             const bool restored = entry.original.exists
                 ? registry_.write(
                     entry.key_path, entry.value_name, entry.original.type,
                     entry.original.data.empty() ? nullptr : entry.original.data.data(),
                     entry.original.data.size(), current_error)
                 : registry_.erase(entry.key_path, entry.value_name, current_error);
+            record(ipc::AccentDiagnosticStage::RegistryWrite,
+                target_index,
+                restored ? ipc::AccentDiagnosticStatus::Succeeded
+                    : ipc::AccentDiagnosticStatus::Failed,
+                restored ? ERROR_SUCCESS : current_error,
+                step_started, &entry.original, &current);
             if (!restored) {
                 success = false;
                 if (first_error == ERROR_SUCCESS) first_error = current_error;
@@ -735,14 +792,21 @@ bool WindowsAccentEngine::restore_journal(
             }
 
             RegistryValue readback;
-            if (!registry_.read(
-                    entry.key_path, entry.value_name, readback, current_error)
-                || !same_value(readback, entry.original)) {
+            step_started = AccentDiagnosticClock::now();
+            const bool readback_ok = registry_.read(
+                entry.key_path, entry.value_name, readback, current_error);
+            const bool readback_matches = readback_ok
+                && same_value(readback, entry.original);
+            const DWORD readback_error = readback_matches ? ERROR_SUCCESS
+                : current_error == ERROR_SUCCESS ? ERROR_INVALID_DATA : current_error;
+            record(ipc::AccentDiagnosticStage::RegistryReadback,
+                target_index,
+                readback_matches ? ipc::AccentDiagnosticStatus::Succeeded
+                    : ipc::AccentDiagnosticStatus::Failed,
+                readback_error, step_started, &entry.original, &readback);
+            if (!readback_matches) {
                 success = false;
-                if (first_error == ERROR_SUCCESS) {
-                    first_error = current_error == ERROR_SUCCESS
-                        ? ERROR_INVALID_DATA : current_error;
-                }
+                if (first_error == ERROR_SUCCESS) first_error = readback_error;
                 continue;
             }
             changed = true;
@@ -750,6 +814,17 @@ bool WindowsAccentEngine::restore_journal(
             // Windows or the user changed this value after our last write.
             // It no longer belongs to the bridge, so preserve it.
             ownership_conflict = true;
+            record(ipc::AccentDiagnosticStage::OwnershipCheck,
+                target_index, ipc::AccentDiagnosticStatus::Skipped,
+                ERROR_SUCCESS, step_started, &entry.expected, &current);
+        } else {
+            record(ipc::AccentDiagnosticStage::OwnershipCheck,
+                target_index, ipc::AccentDiagnosticStatus::Succeeded,
+                ERROR_SUCCESS, step_started, &entry.expected, &current);
+            record(ipc::AccentDiagnosticStage::RegistryWrite,
+                target_index, ipc::AccentDiagnosticStatus::Skipped,
+                ERROR_SUCCESS, AccentDiagnosticClock::now(),
+                &entry.original, &current);
         }
     }
 
@@ -758,12 +833,33 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed && !notifier_.notify(std::nullopt, first_error, &last_notification_generation_)) {
-        error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
-        return false;
+    if (changed) {
+        step_started = AccentDiagnosticClock::now();
+        const bool notified = notifier_.notify(
+            std::nullopt, first_error, &last_notification_generation_);
+        record(ipc::AccentDiagnosticStage::NotificationQueue,
+            ipc::kAccentDiagnosticNoTarget,
+            notified ? ipc::AccentDiagnosticStatus::Succeeded
+                : ipc::AccentDiagnosticStatus::Failed,
+            notified ? ERROR_SUCCESS
+                : first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error,
+            step_started);
+        if (!notified) {
+            error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+            return false;
+        }
     }
 
-    if (!journal_.clear(error_code)) return false;
+    step_started = AccentDiagnosticClock::now();
+    if (!journal_.clear(error_code)) {
+        record(ipc::AccentDiagnosticStage::JournalSave,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error_code, step_started);
+        return false;
+    }
+    record(ipc::AccentDiagnosticStage::JournalSave,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, step_started);
     error_code = ERROR_SUCCESS;
     return true;
 }
@@ -1074,7 +1170,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
             DWORD restore_error = ERROR_SUCCESS;
             bool conflict = false;
             bool changed = false;
-            if (!restore_journal(restore_error, conflict, changed)) {
+            if (!restore_journal(restore_error, conflict, changed, &result)) {
                 append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::Rollback,
                     ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
                     restore_error, rollback_started);
@@ -1326,7 +1422,7 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
     bool ownership_conflict = false;
     bool changed = false;
     diagnostic_started = AccentDiagnosticClock::now();
-    if (!restore_journal(error, ownership_conflict, changed)) {
+    if (!restore_journal(error, ownership_conflict, changed, &result)) {
         append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::RestoreJournal,
             ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
             error, diagnostic_started);
