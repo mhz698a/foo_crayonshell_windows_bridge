@@ -604,6 +604,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         return result;
     }
 
+    const bool had_active_session = journal_data.accent_active;
     try {
         if (journal_data.accent_active) {
             if (!validate_journal(journal_data)) {
@@ -674,6 +675,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
                 result.win32_error = error;
                 return result;
             }
+            entry.expected = entry.original;
             journal_data.accent_entries.push_back(std::move(entry));
         }
 
@@ -716,21 +718,14 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
                 make_accent_palette(color)}
         }};
 
-        for (const auto& target : targets) {
-            auto found = std::find_if(
-                journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
-                [&target](const RecoveryJournalEntry& entry) {
-                    return entry.key_path == target.key_path
-                        && entry.value_name == target.value_name;
-                });
-            if (found == journal_data.accent_entries.end()) {
-                result.result = ipc::AccentResultCode::RestoreFailed;
-                result.win32_error = ERROR_INVALID_DATA;
-                return result;
+        // For a new session, initialize every expected value to its original
+        // baseline before enabling recovery. This makes the journal valid even
+        // if the first target write has not started yet.
+        if (!had_active_session) {
+            for (auto& entry : journal_data.accent_entries) {
+                entry.expected = entry.original;
             }
-            found->expected = target.expected;
         }
-
         journal_data.accent_active = true;
         if (!journal_.save(journal_data, error)) {
             result.result = ipc::AccentResultCode::RestoreFailed;
@@ -756,10 +751,78 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         };
 
         for (const auto& target : targets) {
+            auto found = std::find_if(
+                journal_data.accent_entries.begin(), journal_data.accent_entries.end(),
+                [&target](const RecoveryJournalEntry& entry) {
+                    return entry.key_path == target.key_path
+                        && entry.value_name == target.value_name;
+                });
+            if (found == journal_data.accent_entries.end()) {
+                result.result = ipc::AccentResultCode::RestoreFailed;
+                result.win32_error = ERROR_INVALID_DATA;
+                return result;
+            }
+
+            const RegistryValue previous_expected = found->expected;
+            if (!show_start_taskbar) {
+                RegistryValue current;
+                if (!registry_.read(
+                        target.key_path, target.value_name, current, error)) {
+                    rollback(ipc::AccentResultCode::RegistryReadFailed, error);
+                    return result;
+                }
+                if (!same_value(current, previous_expected)
+                    && !same_value(current, found->original)) {
+                    rollback(
+                        ipc::AccentResultCode::RestoreFailed,
+                        ERROR_REVISION_MISMATCH);
+                    result.flags |= ipc::kAccentResultOwnershipConflict;
+                    return result;
+                }
+            }
+
+            // Commit only the next target's expected value before writing it.
+            // If a later target fails, recovery still knows which earlier
+            // Accent values reached the new color and which retained the old one.
+            found->expected = target.expected;
+            if (!journal_.save(journal_data, error)) {
+                rollback(ipc::AccentResultCode::RestoreFailed, error);
+                return result;
+            }
+
             if (!registry_.write(
                     target.key_path, target.value_name, target.expected.type,
                     target.expected.data.data(), target.expected.data.size(), error)) {
-                rollback(ipc::AccentResultCode::RegistryWriteFailed, error);
+                const DWORD write_error = error;
+                RegistryValue observed;
+                DWORD read_error = ERROR_SUCCESS;
+                if (!registry_.read(
+                        target.key_path, target.value_name, observed, read_error)) {
+                    recovery_ready_ = false;
+                    result.result = ipc::AccentResultCode::RestoreFailed;
+                    result.win32_error = read_error;
+                    return result;
+                }
+                if (same_value(observed, previous_expected)) {
+                    found->expected = previous_expected;
+                    if (!journal_.save(journal_data, read_error)) {
+                        recovery_ready_ = false;
+                        result.result = ipc::AccentResultCode::RestoreFailed;
+                        result.win32_error = read_error;
+                        return result;
+                    }
+                }
+                rollback(ipc::AccentResultCode::RegistryWriteFailed, write_error);
+                return result;
+            }
+
+            RegistryValue actual;
+            if (!registry_.read(
+                    target.key_path, target.value_name, actual, error)
+                || !same_value(actual, target.expected)) {
+                const DWORD readback_error = error == ERROR_SUCCESS
+                    ? ERROR_INVALID_DATA : error;
+                rollback(ipc::AccentResultCode::ReadbackMismatch, readback_error);
                 return result;
             }
         }
