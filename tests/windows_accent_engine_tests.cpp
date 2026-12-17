@@ -255,6 +255,13 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         (ready_capabilities.flags & craybridge::windows::ipc::kAccentCapabilitySupported) != 0,
         "Windows 11 workstation should select provider after successful recovery");
+    const auto appearance_capabilities = engine.appearance_capabilities();
+    passed &= expect(
+        (appearance_capabilities.flags
+            & craybridge::windows::ipc::kWindowsAppearanceCapabilitySupported) != 0
+            && (appearance_capabilities.flags
+                & craybridge::windows::ipc::kWindowsAppearanceCapabilityThemeValuesAvailable) != 0,
+        "appearance capabilities should require readable Windows mode values and recovery readiness");
 
     const auto applied = engine.apply({0x12, 0x34, 0x56});
     passed &= expect(
@@ -362,11 +369,23 @@ bool run_windows_accent_engine_tests() {
     // Switching to light mode updates the expected values but must retain
     // the first captured baseline. Accent remains selected while taskbar
     // Accent prevalence is suppressed.
-    const auto light_applied = engine.apply(
-        {0x45, 0x67, 0x89}, ipc::WindowsAppearanceMode::LightTaskbarNeutral);
+    const auto light_applied = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::LightTaskbarNeutral, 0x00456789u);
     passed &= expect(
-        light_applied.result == ipc::AccentResultCode::Success,
-        "light appearance should apply through the same owned session");
+        light_applied.result == ipc::WindowsAppearanceResultCode::Success
+            && light_applied.requested_mode == ipc::WindowsAppearanceMode::LightTaskbarNeutral
+            && light_applied.requested_rgb == 0x00456789u,
+        "light appearance should apply through the unified session IPC result");
+    passed &= expect(
+        (light_applied.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && (light_applied.flags & ipc::kWindowsAppearanceResultTaskbarAccentSuppressed) != 0,
+        "light appearance result should distinguish registry verification and taskbar Accent suppression");
+    const auto light_status = engine.appearance_status();
+    passed &= expect(
+        (light_status.flags & ipc::kWindowsAppearanceStatusAccentColorKnown) != 0
+            && light_status.accent_rgb == 0x00456789u
+            && light_status.taskbar_accent_visible == 0,
+        "appearance status should report retained Accent color and suppressed taskbar prevalence");
     passed &= expect(
         get_dword(registry, personalize, L"AppsUseLightTheme") == 1
             && get_dword(registry, personalize, L"SystemUsesLightTheme") == 1,
@@ -385,10 +404,10 @@ bool run_windows_accent_engine_tests() {
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
         "subsequent color updates should reuse the durable original baseline");
 
-    const auto restored = engine.restore();
+    const auto restored = engine.restore_appearance();
     passed &= expect(
-        restored.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "restore should return to the original registry state");
+        restored.result == craybridge::windows::ipc::WindowsAppearanceResultCode::Success,
+        "appearance restore should return to the original registry state");
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
