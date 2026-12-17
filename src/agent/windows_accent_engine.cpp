@@ -151,7 +151,8 @@ void append_accent_diagnostic_step(
                                std::uint32_t& exists,
                                std::uint32_t& type,
                                std::uint32_t& size,
-                               std::uint32_t& dword) noexcept {
+                               std::uint32_t& dword,
+                               char (&hex)[65]) noexcept {
         if (!value) return;
         exists = value->exists ? 1u : 0u;
         type = value->type;
@@ -162,12 +163,22 @@ void append_accent_diagnostic_step(
             && value->data.size() == sizeof(std::uint32_t)) {
             std::memcpy(&dword, value->data.data(), sizeof(dword));
         }
+        // Registry values managed by this engine are at most 32 bytes. Include
+        // their exact bytes so AccentPalette can be inspected, not just sized.
+        if (value->data.size() <= 32u) {
+            constexpr char digits[] = "0123456789ABCDEF";
+            for (std::size_t index = 0; index < value->data.size(); ++index) {
+                const auto byte = value->data[index];
+                hex[index * 2u] = digits[(byte >> 4) & 0x0Fu];
+                hex[index * 2u + 1u] = digits[byte & 0x0Fu];
+            }
+        }
     };
 
     copy_value(expected, step.expected_exists, step.expected_type,
-        step.expected_size, step.expected_dword);
+        step.expected_size, step.expected_dword, step.expected_hex);
     copy_value(actual, step.actual_exists, step.actual_type,
-        step.actual_size, step.actual_dword);
+        step.actual_size, step.actual_dword, step.actual_hex);
 }
 
 DWORD open_current_user_key(
