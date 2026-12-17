@@ -40,8 +40,6 @@ struct ValueSpec {
 // excluded: they control the separate title-bar/window-border preference.
 constexpr std::size_t kLegacyAccentTargetCount = 6;
 constexpr std::size_t kPreviousAccentTargetCount = 7;
-constexpr std::size_t kLegacyAccentTargetCount = 6;
-constexpr std::size_t kPreviousAccentTargetCount = 7;
 constexpr std::size_t kAccentOnlyTargetCount = 8;
 constexpr std::array<ValueSpec, 10> kAccentTargets{{
     {kDwmKey, L"AccentColor"},
