@@ -926,9 +926,9 @@ ipc::WindowsAppearanceStatusPayload WindowsAccentEngine::appearance_status() noe
 
     std::uint32_t accent_abgr = 0;
     if (read_dword_value(kDwmKey, L"AccentColor", accent_abgr)) {
-        output.accent_rgb = (accent_abgr & 0xffu)
+        output.accent_rgb = ((accent_abgr & 0xffu) << 16)
             | (accent_abgr & 0xff00u)
-            | ((accent_abgr >> 16) & 0xffu) << 16;
+            | ((accent_abgr >> 16) & 0xffu);
         output.flags |= ipc::kWindowsAppearanceStatusAccentColorKnown;
     }
     return output;
