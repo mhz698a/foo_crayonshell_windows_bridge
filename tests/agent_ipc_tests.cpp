@@ -71,6 +71,30 @@ bool run_agent_ipc_tests() {
             passed = false;
         }
 
+        if (passed) {
+            bool trace_completed = false;
+            for (std::uint32_t index = 0;
+                 index < suspended.diagnostic_step_count
+                     && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity;
+                 ++index) {
+                const auto& step = suspended.diagnostic_steps[index];
+                if (step.stage == static_cast<std::uint32_t>(
+                        craybridge::windows::ipc::AccentDiagnosticStage::OperationCompleted)
+                    && step.status == static_cast<std::uint32_t>(
+                        craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded)) {
+                    trace_completed = true;
+                    break;
+                }
+            }
+            if (suspended.diagnostic_step_count == 0
+                || suspended.diagnostic_step_count
+                    > craybridge::windows::ipc::kAccentDiagnosticStepCapacity
+                || !trace_completed) {
+                std::cerr << "Accent operation trace did not survive Agent IPC.\\n";
+                passed = false;
+            }
+        }
+
         // The desired RGB and hidden Start/taskbar visibility must survive an
         // Agent helper restart, then the original system Accent must restore.
         if (passed) {
