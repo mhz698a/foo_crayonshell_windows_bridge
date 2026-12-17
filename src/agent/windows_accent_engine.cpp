@@ -888,6 +888,18 @@ ipc::AccentResultPayload WindowsAccentEngine::disable_start_taskbar_accent() noe
         }
 
         const auto previous_data = data;
+        const auto previous_prevalence = std::find_if(
+            previous_data.accent_entries.begin(), previous_data.accent_entries.end(),
+            [](const RecoveryJournalEntry& entry) {
+                return entry.key_path == kPersonalizeKey
+                    && entry.value_name == L"ColorPrevalence";
+            });
+        if (previous_prevalence == previous_data.accent_entries.end()) {
+            result.result = ipc::AccentResultCode::RestoreFailed;
+            result.win32_error = ERROR_INVALID_DATA;
+            return result;
+        }
+
         const RegistryValue disabled_value = make_dword_value(0);
         prevalence->expected = disabled_value;
         data.accent_active = true;
@@ -902,6 +914,17 @@ ipc::AccentResultPayload WindowsAccentEngine::disable_start_taskbar_accent() noe
                 kPersonalizeKey, L"ColorPrevalence", current_prevalence, error)) {
             result.result = ipc::AccentResultCode::RegistryReadFailed;
             result.win32_error = error;
+            return result;
+        }
+        if (!same_value(current_prevalence, previous_prevalence->expected)
+            && !same_value(current_prevalence, previous_prevalence->original)) {
+            const bool reverted = had_active_journal
+                ? journal_.save(previous_data, error)
+                : journal_.clear(error);
+            if (!reverted) recovery_ready_ = false;
+            result.result = ipc::AccentResultCode::RestoreFailed;
+            result.win32_error = ERROR_REVISION_MISMATCH;
+            result.flags |= ipc::kAccentResultOwnershipConflict;
             return result;
         }
 
