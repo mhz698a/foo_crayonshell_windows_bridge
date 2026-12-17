@@ -629,6 +629,76 @@ bool run_windows_accent_engine_tests() {
             && equal_registry(mismatch_registry.values, mismatch_original),
         "Accent restore should remain available when DWM telemetry cannot be queried");
 
+    // A partial restore must leave the durable journal available so a
+    // newly started helper can finish the remaining owned values.
+    FakeRegistry interrupted_registry;
+    seed_registry(interrupted_registry);
+    const auto interrupted_original = interrupted_registry.values;
+    FakeNotifier interrupted_notifier;
+    FakeJournal interrupted_journal;
+    WindowsAccentEngine interrupted_engine(
+        interrupted_registry, interrupted_notifier, interrupted_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(interrupted_engine.recover_pending(recovery_error),
+        "interrupted restore test should initialize recovery");
+    const auto interrupted_apply = interrupted_engine.apply_appearance(
+        ipc::WindowsAppearanceMode::LightTaskbarNeutral, 0x00335577u);
+    passed &= expect(
+        interrupted_apply.result == ipc::WindowsAppearanceResultCode::Success,
+        "interrupted restore setup should apply light appearance");
+    interrupted_registry.fail_next_write = true;
+    const auto partial_restore = interrupted_engine.restore_appearance();
+    passed &= expect(
+        partial_restore.result == ipc::WindowsAppearanceResultCode::RestoreFailed
+            && interrupted_journal.data.accent_active,
+        "partial registry restore must report failure and retain the recovery journal");
+    WindowsAccentEngine resumed_engine(
+        interrupted_registry, interrupted_notifier, interrupted_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(resumed_engine.recover_pending(recovery_error),
+        "a restarted helper should finish an interrupted partial restore");
+    passed &= expect(
+        equal_registry(interrupted_registry.values, interrupted_original)
+            && !interrupted_journal.data.accent_active,
+        "startup recovery should restore all remaining values and clear the journal");
+
+    // If registry restoration succeeds but shell notification fails, keep
+    // the journal active and retry the notification on the next startup.
+    FakeRegistry notification_registry;
+    seed_registry(notification_registry);
+    const auto notification_original = notification_registry.values;
+    FakeNotifier notification_notifier;
+    FakeJournal notification_journal;
+    WindowsAccentEngine notification_engine(
+        notification_registry, notification_notifier, notification_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(notification_engine.recover_pending(recovery_error),
+        "notification retry test should initialize recovery");
+    const auto notification_apply = notification_engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00664422u);
+    passed &= expect(
+        notification_apply.result == ipc::WindowsAppearanceResultCode::Success,
+        "notification retry setup should apply dark appearance");
+    notification_notifier.succeeds = false;
+    const auto notification_restore = notification_engine.restore_appearance();
+    passed &= expect(
+        notification_restore.result == ipc::WindowsAppearanceResultCode::RestoreFailed
+            && notification_journal.data.accent_active
+            && equal_registry(notification_registry.values, notification_original),
+        "failed restore notification must retain the journal after registry values are restored");
+    const int notification_attempts_after_failure = notification_notifier.calls;
+    notification_notifier.succeeds = true;
+    WindowsAccentEngine notification_resumed_engine(
+        notification_registry, notification_notifier, notification_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(notification_resumed_engine.recover_pending(recovery_error),
+        "startup recovery should retry a previously failed shell notification");
+    passed &= expect(
+        notification_notifier.calls == notification_attempts_after_failure + 1
+            && !notification_journal.data.accent_active
+            && equal_registry(notification_registry.values, notification_original),
+        "retry should notify the shell again before clearing the restored journal");
+
     FakeJournal corrupt_journal;
     corrupt_journal.fail_load = true;
     WindowsAccentEngine corrupt(
