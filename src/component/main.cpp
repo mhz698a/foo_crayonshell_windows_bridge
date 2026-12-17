@@ -103,6 +103,57 @@ std::string agent_health_error_json(
         + std::to_string(process_id) + "}";
 }
 
+
+std::atomic<std::uint64_t> g_bridge_operation_sequence{0};
+
+std::string bridge_operation_trace_json(
+    std::string_view operation,
+    DWORD agent_process_id,
+    std::uint64_t elapsed_ms) {
+    const auto operation_id = ++g_bridge_operation_sequence;
+    return "{\"operationId\":" + std::to_string(operation_id)
+        + ",\"operation\":\"" + std::string(operation)
+        + "\",\"agentProcessId\":" + std::to_string(agent_process_id)
+        + ",\"agentIpcDurationMs\":" + std::to_string(elapsed_ms) + "}";
+}
+
+std::string append_bridge_trace(std::string body, std::string_view trace) {
+    if (!body.empty() && body.back() == '}') body.pop_back();
+    body += ",\"bridgeTrace\":";
+    body += trace;
+    body += '}';
+    return body;
+}
+
+std::string accent_diagnostics_json(const ipc::AccentDiagnosticsPayload& value) {
+    const auto notification_result_name = [](std::uint32_t code) {
+        switch (code) {
+        case 1u: return "dispatched";
+        case 2u: return "failed";
+        default: return "not-run";
+        }
+    };
+    return std::string("{\"success\":true,\"workerRunning\":")
+        + (value.worker_running ? "true" : "false")
+        + ",\"notificationPending\":"
+        + (value.notification_pending ? "true" : "false")
+        + ",\"latestGeneration\":" + std::to_string(value.latest_generation)
+        + ",\"completedGeneration\":" + std::to_string(value.completed_generation)
+        + ",\"requestedRgb\":"
+        + (value.requested_rgb_valid ? std::to_string(value.requested_rgb) : "null")
+        + ",\"completedRgb\":"
+        + (value.completed_rgb_valid ? std::to_string(value.completed_rgb) : "null")
+        + ",\"settingsNotification\":\""
+        + notification_result_name(value.settings_notification_result)
+        + "\",\"themeNotification\":\""
+        + notification_result_name(value.theme_notification_result)
+        + "\",\"startMenuHostRefreshAttempted\":"
+        + (value.start_menu_host_refresh_attempted ? "true" : "false")
+        + ",\"startMenuHostRefreshFound\":"
+        + (value.start_menu_host_refresh_found ? "true" : "false")
+        + ",\"win32Error\":" + std::to_string(value.last_win32_error) + "}";
+}
+
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
     switch (result) {
     case ipc::AccentResultCode::Success: return "success";
@@ -459,11 +510,18 @@ http::Response handle_request(
     if (request.method == "GET" && request.target == "/api/v1/accent/capabilities") {
         ipc::AccentCapabilitiesPayload capabilities{};
         unsigned long error = ERROR_SUCCESS;
-        if (!agent.query_accent_capabilities(capabilities, error)) {
-            return {503, agent_error_json(
+        const DWORD agent_pid = agent.process_id();
+        const auto ipc_started = std::chrono::steady_clock::now();
+        const bool queried = agent.query_accent_capabilities(capabilities, error);
+        const auto elapsed_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - ipc_started).count());
+        const auto trace = bridge_operation_trace_json("accent.capabilities", agent_pid, elapsed_ms);
+        if (!queried) {
+            return {503, append_bridge_trace(agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper could not return Accent Color capabilities.",
-                error)};
+                error), trace)};
         }
         const bool supported =
             (capabilities.flags & ipc::kAccentCapabilitySupported) != 0;
@@ -476,21 +534,38 @@ http::Response handle_request(
         const std::string provider = capabilities.provider
             == ipc::kAccentProviderWindows11RegistryV1
             ? "windows11-registry-v1" : "none";
-        return {
-            200,
-            std::string("{\"success\":true,\"supported\":")
-                + (supported ? "true" : "false")
-                + ",\"provider\":\"" + provider
-                + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
-                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
-                + ",\"build\":" + std::to_string(capabilities.windows_build)
-                + "},\"registryAccess\":" + (registry_access ? "true" : "false")
-                + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
-                + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
-                + ",\"recoveryReady\":"
-                + ((capabilities.flags & ipc::kAccentCapabilityRecoveryReady) ? "true" : "false")
-                + "}"
-        };
+        auto body = std::string("{\"success\":true,\"supported\":")
+            + (supported ? "true" : "false")
+            + ",\"provider\":\"" + provider
+            + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
+            + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+            + ",\"build\":" + std::to_string(capabilities.windows_build)
+            + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+            + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
+            + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
+            + ",\"recoveryReady\":"
+            + ((capabilities.flags & ipc::kAccentCapabilityRecoveryReady) ? "true" : "false")
+            + "}";
+        return {200, append_bridge_trace(std::move(body), trace)};
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/accent/diagnostics") {
+        ipc::AccentDiagnosticsPayload diagnostics{};
+        unsigned long error = ERROR_SUCCESS;
+        const DWORD agent_pid = agent.process_id();
+        const auto ipc_started = std::chrono::steady_clock::now();
+        const bool queried = agent.query_accent_diagnostics(diagnostics, error);
+        const auto elapsed_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - ipc_started).count());
+        const auto trace = bridge_operation_trace_json("accent.diagnostics", agent_pid, elapsed_ms);
+        if (!queried) {
+            return {503, append_bridge_trace(agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Accent notification diagnostics.",
+                error), trace)};
+        }
+        return {200, append_bridge_trace(accent_diagnostics_json(diagnostics), trace)};
     }
 
     if (request.method == "POST" && request.target == "/api/v1/accent/apply") {
@@ -503,44 +578,50 @@ http::Response handle_request(
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        if (!agent.apply_accent(color, result, error)) {
-            return {503, agent_error_json(
+        const DWORD agent_pid = agent.process_id();
+        const auto ipc_started = std::chrono::steady_clock::now();
+        const bool exchanged = agent.apply_accent(color, result, error);
+        const auto elapsed_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - ipc_started).count());
+        const auto trace = bridge_operation_trace_json("accent.apply", agent_pid, elapsed_ms);
+        if (!exchanged) {
+            return {503, append_bridge_trace(agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Accent Color request.",
-                error)};
+                error), trace)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
             const unsigned int status =
                 result.result == ipc::AccentResultCode::Unsupported ? 409 : 503;
-            return {
-                status,
-                std::string("{\"success\":false,\"status\":\"")
-                    + accent_result_name(result.result)
-                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                    + ",\"windowsBuild\":" + std::to_string(result.windows_build) + "}"
-            };
+            auto body = std::string("{\"success\":false,\"status\":\"")
+                + accent_result_name(result.result)
+                + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+                + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
+            return {status, append_bridge_trace(std::move(body), trace)};
         }
 
         const bool deferred_by_focus =
             (result.flags & ipc::kAccentResultDeferredByFocus) != 0;
-        return {
-            200,
-            std::string("{\"success\":true,\"status\":\"")
-                + (deferred_by_focus ? "deferred-by-focus" : "applied")
-                + "\",\"applied\":" + (deferred_by_focus ? "false" : "true")
-                + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
-                + ",\"windowsBuild\":" + std::to_string(result.windows_build)
-                + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
-                + ",\"effectiveStateVerified\":"
-                + ((result.flags & ipc::kAccentResultEffectiveStateVerified) ? "true" : "false")
-                + ",\"readbackVerified\":"
-                + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
-                + ",\"notificationSent\":"
-                + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
-                + ",\"paletteUpdated\":"
-                + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false")
-                + "}"
-        };
+        auto body = std::string("{\"success\":true,\"status\":\"")
+            + (deferred_by_focus ? "deferred-by-focus" : "applied")
+            + "\",\"applied\":" + (deferred_by_focus ? "false" : "true")
+            + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
+            + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+            + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
+            + ",\"effectiveStateVerified\":"
+            + ((result.flags & ipc::kAccentResultEffectiveStateVerified) ? "true" : "false")
+            + ",\"readbackVerified\":"
+            + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
+            + ",\"notificationSent\":"
+            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
+            + ",\"notificationQueued\":"
+            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
+            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation)
+            + ",\"paletteUpdated\":"
+            + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false") + "}";
+        return {200, append_bridge_trace(std::move(body), trace)};
     }
 
     if (request.method == "POST" && request.target == "/api/v1/accent/restore") {
@@ -552,32 +633,37 @@ http::Response handle_request(
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        if (!agent.restore_accent(result, error)) {
-            return {503, agent_error_json(
+        const DWORD agent_pid = agent.process_id();
+        const auto ipc_started = std::chrono::steady_clock::now();
+        const bool exchanged = agent.restore_accent(result, error);
+        const auto elapsed_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - ipc_started).count());
+        const auto trace = bridge_operation_trace_json("accent.restore", agent_pid, elapsed_ms);
+        if (!exchanged) {
+            return {503, append_bridge_trace(agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Accent Color restore request.",
-                error)};
+                error), trace)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
-            return {
-                503,
-                std::string("{\"success\":false,\"status\":\"")
-                    + accent_result_name(result.result)
-                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
-            };
+            auto body = std::string("{\"success\":false,\"status\":\"")
+                + accent_result_name(result.result)
+                + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}";
+            return {503, append_bridge_trace(std::move(body), trace)};
         }
         const bool external_changes_preserved =
             (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
-        return {
-            200,
-            std::string("{\"success\":true,\"status\":\"")
-                + (external_changes_preserved
-                    ? "restored-with-external-changes" : "restored")
-                + "\",\"externalChangesPreserved\":"
-                + (external_changes_preserved ? "true" : "false") + "}"
-        };
+        auto body = std::string("{\"success\":true,\"status\":\"")
+            + (external_changes_preserved
+                ? "restored-with-external-changes" : "restored")
+            + "\",\"externalChangesPreserved\":"
+            + (external_changes_preserved ? "true" : "false")
+            + ",\"notificationQueued\":"
+            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
+            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
+        return {200, append_bridge_trace(std::move(body), trace)};
     }
-
 
     if (request.method == "POST"
         && request.target == "/api/v1/accent/disable-start-taskbar") {
@@ -590,38 +676,44 @@ http::Response handle_request(
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        if (!agent.disable_accent_start_taskbar(color, result, error)) {
-            return {503, agent_error_json(
+        const DWORD agent_pid = agent.process_id();
+        const auto ipc_started = std::chrono::steady_clock::now();
+        const bool exchanged = agent.disable_accent_start_taskbar(color, result, error);
+        const auto elapsed_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - ipc_started).count());
+        const auto trace = bridge_operation_trace_json(
+            "accent.disable-start-taskbar", agent_pid, elapsed_ms);
+        if (!exchanged) {
+            return {503, append_bridge_trace(agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Start/taskbar Accent suspension request.",
-                error)};
+                error), trace)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
             const bool ownership_conflict =
                 (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
-            return {
-                ownership_conflict ? 409u : 503u,
-                std::string("{\"success\":false,\"status\":\"")
-                    + (ownership_conflict ? "ownership-conflict" : accent_result_name(result.result))
-                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                    + ",\"externalChangesPreserved\":"
-                    + (ownership_conflict ? "true" : "false") + "}"
-            };
+            auto body = std::string("{\"success\":false,\"status\":\"")
+                + (ownership_conflict ? "ownership-conflict" : accent_result_name(result.result))
+                + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                + ",\"externalChangesPreserved\":"
+                + (ownership_conflict ? "true" : "false") + "}";
+            return {ownership_conflict ? 409u : 503u, append_bridge_trace(std::move(body), trace)};
         }
-        return {
-            200,
-            std::string("{\"success\":true,\"status\":\"disabled-for-light"
-                "\",\"readbackVerified\":")
-                + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
-                + ",\"notificationSent\":"
-                + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
-                + ",\"snapshotActive\":"
-                + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
-                + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
-                + ",\"win32Error\":0}"
-        };
+        auto body = std::string("{\"success\":true,\"status\":\"disabled-for-light"
+            "\",\"readbackVerified\":")
+            + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
+            + ",\"notificationSent\":"
+            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
+            + ",\"notificationQueued\":"
+            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
+            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation)
+            + ",\"snapshotActive\":"
+            + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
+            + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
+            + ",\"win32Error\":0}";
+        return {200, append_bridge_trace(std::move(body), trace)};
     }
-
 
     if (request.method == "GET" && request.target == "/api/v1/appearance/capabilities") {
         ipc::AppearanceCapabilitiesPayload capabilities{};
