@@ -19,11 +19,8 @@ using RegistryKey = std::pair<std::wstring, std::wstring>;
 class FakeRegistry final : public IRegistryStore {
 public:
     std::map<RegistryKey, RegistryValue> values;
-    std::vector<RegistryKey> writes;
     bool accessible = true;
     bool fail_next_write = false;
-    int write_calls = 0;
-    int fail_on_write_number = 0;
 
     bool can_access(std::wstring_view) noexcept override {
         return accessible;
@@ -52,9 +49,7 @@ public:
         const std::uint8_t* data,
         std::size_t size,
         DWORD& error_code) noexcept override {
-        ++write_calls;
-        if (fail_next_write || (fail_on_write_number > 0
-                && write_calls == fail_on_write_number)) {
+        if (fail_next_write) {
             fail_next_write = false;
             error_code = ERROR_ACCESS_DENIED;
             return false;
@@ -64,9 +59,7 @@ public:
             value.exists = true;
             value.type = type;
             if (size != 0) value.data.assign(data, data + size);
-            const RegistryKey key{std::wstring(key_path), std::wstring(value_name)};
-            values[key] = std::move(value);
-            writes.push_back(key);
+            values[{std::wstring(key_path), std::wstring(value_name)}] = std::move(value);
             error_code = ERROR_SUCCESS;
             return true;
         } catch (...) {
@@ -139,15 +132,9 @@ public:
     bool succeeds = true;
     bool effective_query_succeeds = true;
     std::uint32_t effective_rgb = 0;
-    std::uint32_t next_notification_generation = 1;
-    std::optional<std::uint32_t> last_requested_rgb;
-    bool notify(
-        std::optional<std::uint32_t> requested_rgb,
-        DWORD& error_code,
-        std::uint32_t* notification_generation) noexcept override {
+
+    bool notify(DWORD& error_code) noexcept override {
         ++calls;
-        last_requested_rgb = requested_rgb;
-        if (notification_generation) *notification_generation = next_notification_generation++;
         error_code = succeeds ? ERROR_SUCCESS : ERROR_TIMEOUT;
         return succeeds;
     }
@@ -271,71 +258,6 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
-    passed &= expect(
-        (applied.flags & craybridge::windows::ipc::kAccentResultPaletteUpdated) != 0,
-        "AccentPalette should be reported updated only after its exact final registry readback succeeds");
-    passed &= expect(
-        applied.notification_generation == 1,
-        "apply should expose the native notification generation for diagnostics");
-    passed &= expect(
-        notifier.last_requested_rgb.has_value()
-            && *notifier.last_requested_rgb == 0x123456u,
-        "apply should queue the latest requested Accent RGB for background coalescing");
-
-    bool traced_accent_color_write = false;
-    bool traced_accent_color_readback = false;
-    bool traced_palette_final_readback = false;
-    bool traced_notification_queue = false;
-    bool traced_completion = false;
-    const auto diagnostic_success = static_cast<std::uint32_t>(
-        craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded);
-    for (std::uint32_t index = 0; index < applied.diagnostic_step_count
-            && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity; ++index) {
-        const auto& step = applied.diagnostic_steps[index];
-        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
-            step.stage);
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryWrite
-            && step.target_index == 0u && step.status == diagnostic_success
-            && step.expected_dword == 0xFF563412u) {
-            traced_accent_color_write = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryReadback
-            && step.target_index == 0u && step.status == diagnostic_success
-            && step.actual_dword == 0xFF563412u) {
-            traced_accent_color_readback = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::FinalReadback
-            && step.target_index == 7u && step.status == diagnostic_success
-            && step.expected_type == REG_BINARY && step.actual_type == REG_BINARY
-            && step.expected_size == 32u && step.actual_size == 32u
-            && std::strcmp(step.expected_hex,
-                "123456FF123456FF123456FF123456FF123456FF123456FF123456FF123456FF") == 0
-            && std::strcmp(step.actual_hex, step.expected_hex) == 0) {
-            traced_palette_final_readback = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::NotificationQueue
-            && step.status == diagnostic_success) {
-            traced_notification_queue = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::OperationCompleted
-            && step.status == diagnostic_success) {
-            traced_completion = true;
-        }
-    }
-    passed &= expect(
-        applied.diagnostic_step_count > 0
-            && applied.diagnostic_step_count <= craybridge::windows::ipc::kAccentDiagnosticStepCapacity,
-        "Accent apply should return a bounded ordered diagnostic trace");
-    passed &= expect(traced_accent_color_write,
-        "diagnostic trace should identify the AccentColor registry write and expected DWORD");
-    passed &= expect(traced_accent_color_readback,
-        "diagnostic trace should expose the observed AccentColor readback DWORD");
-    passed &= expect(traced_palette_final_readback,
-        "diagnostic trace should expose the final AccentPalette byte count and type");
-    passed &= expect(traced_notification_queue,
-        "diagnostic trace should identify when the native notification was queued");
-    passed &= expect(traced_completion,
-        "diagnostic trace should mark completion of the Accent operation");
     passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
@@ -436,55 +358,6 @@ bool run_windows_accent_engine_tests() {
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
         "subsequent color updates should reuse the durable original baseline");
 
-    const auto suspended_for_light = engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        suspended_for_light.result == craybridge::windows::ipc::AccentResultCode::Success
-            && suspended_for_light.applied_rgb == 0x00123456u
-            && (suspended_for_light.flags
-                & craybridge::windows::ipc::kAccentResultReadbackVerified) != 0
-            && (suspended_for_light.flags
-                & craybridge::windows::ipc::kAccentResultPaletteUpdated) != 0
-            && (suspended_for_light.flags
-                & craybridge::windows::ipc::kAccentResultNotificationSent) != 0,
-        "Light transition should apply and verify the hidden AccentPalette, then queue the native refresh");
-    passed &= expect(
-        get_dword(registry, personalize, L"ColorPrevalence") == 0,
-        "Light transition must keep the Start/taskbar Accent preference disabled");
-    passed &= expect(
-        get_dword(registry, dwm, L"AccentColor") == 0xFF563412u
-            && get_dword(registry, dwm, L"ColorizationColor") == 0xC4123456u
-            && get_dword(registry, dwm, L"ColorizationAfterglow") == 0xC4123456u
-            && get_dword(registry, explorer, L"AccentColorMenu") == 0xFF563412u
-            && get_dword(registry, explorer, L"StartColorMenu") == 0xFF563412u
-            && get_dword(registry, desktop, L"AutoColorization") == 0,
-        "Light transition must apply the selected Accent to every internal color value");
-    const auto light_palette = registry.values.find({explorer, L"AccentPalette"});
-    bool light_palette_matches = light_palette != registry.values.end()
-        && light_palette->second.type == REG_BINARY
-        && light_palette->second.data.size() == 32;
-    if (light_palette_matches) {
-        for (std::size_t offset = 0; offset < 32; offset += 4) {
-            light_palette_matches = light_palette_matches
-                && light_palette->second.data[offset] == 0x12
-                && light_palette->second.data[offset + 1] == 0x34
-                && light_palette->second.data[offset + 2] == 0x56
-                && light_palette->second.data[offset + 3] == 0xff;
-        }
-    }
-    passed &= expect(light_palette_matches,
-        "Light transition must apply the selected color to all AccentPalette entries");
-    passed &= expect(
-        get_dword(registry, dwm, L"ColorPrevalence") == 1
-            && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
-        "temporary Start/taskbar Accent suspension must preserve title-bar preferences");
-    const auto disabled_session_color = get_dword(registry, dwm, L"AccentColor");
-    const auto resumed_dark = engine.apply({0x10, 0x20, 0x30});
-    passed &= expect(
-        resumed_dark.result == craybridge::windows::ipc::AccentResultCode::Success
-            && get_dword(registry, personalize, L"ColorPrevalence") == 1
-            && get_dword(registry, dwm, L"AccentColor") != disabled_session_color,
-        "returning to custom color should re-enable Accent without replacing the original baseline");
-
     const auto restored = engine.restore();
     passed &= expect(
         restored.result == craybridge::windows::ipc::AccentResultCode::Success,
@@ -492,9 +365,6 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
-    passed &= expect(
-        !notifier.last_requested_rgb.has_value(),
-        "restore should queue a refresh of the restored registry state, not replay an Accent RGB");
     const auto palette_after_restore = registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         palette_after_restore != registry.values.end()
@@ -510,114 +380,6 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         notifier.calls == notifications_after_restore,
         "idempotent no-op restore should not broadcast redundant notifications");
-
-    // A Light preset may be the first rule applied. It still needs to snapshot
-    // the prior checkbox value so the original user preference can be restored.
-    FakeRegistry light_only_registry;
-    seed_registry(light_only_registry);
-    light_only_registry.values[{personalize, L"ColorPrevalence"}] = dword(1);
-    const auto light_only_original = light_only_registry.values;
-    FakeNotifier light_only_notifier;
-    FakeJournal light_only_journal;
-    WindowsAccentEngine light_only_engine(
-        light_only_registry, light_only_notifier, light_only_journal,
-        {10, 0, 26100, VER_NT_WORKSTATION});
-    passed &= expect(light_only_engine.recover_pending(recovery_error),
-        "Light-only session should initialize Accent recovery");
-    const auto light_only_result = light_only_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        light_only_result.result == craybridge::windows::ipc::AccentResultCode::Success
-            && light_only_result.applied_rgb == 0x00123456u
-            && get_dword(light_only_registry, personalize, L"ColorPrevalence") == 0
-            && get_dword(light_only_registry, dwm, L"AccentColor") == 0xFF563412u
-            && get_dword(light_only_registry, explorer, L"AccentColorMenu") == 0xFF563412u
-            && get_dword(light_only_registry, desktop, L"AutoColorization") == 0
-            && !light_only_registry.writes.empty()
-            && light_only_registry.writes.front()
-                == RegistryKey{personalize, L"ColorPrevalence"}
-            && light_only_journal.data.accent_active,
-        "Light-only session should journal and apply the selected Accent while keeping it hidden");
-    const auto light_only_restore = light_only_engine.restore();
-    passed &= expect(
-        light_only_restore.result == craybridge::windows::ipc::AccentResultCode::Success
-            && equal_registry(light_only_registry.values, light_only_original),
-        "leaving a Light-only session must restore the original checkbox value and registry bytes");
-
-    FakeRegistry missing_preference_registry;
-    seed_registry(missing_preference_registry);
-    missing_preference_registry.values.erase({personalize, L"ColorPrevalence"});
-    const auto missing_preference_original = missing_preference_registry.values;
-    FakeNotifier missing_preference_notifier;
-    FakeJournal missing_preference_journal;
-    WindowsAccentEngine missing_preference_engine(
-        missing_preference_registry, missing_preference_notifier,
-        missing_preference_journal, {10, 0, 26100, VER_NT_WORKSTATION});
-    passed &= expect(missing_preference_engine.recover_pending(recovery_error),
-        "missing Start/taskbar preference journal should initialize");
-    const auto missing_preference_apply =
-        missing_preference_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        missing_preference_apply.result == craybridge::windows::ipc::AccentResultCode::Success
-            && missing_preference_apply.applied_rgb == 0x00123456u
-            && get_dword(missing_preference_registry, personalize, L"ColorPrevalence") == 0
-            && get_dword(missing_preference_registry, dwm, L"AccentColor") == 0xFF563412u,
-        "Light-only session should create a temporary DWORD and install the selected hidden Accent when the preference was absent");
-    const auto missing_preference_restore = missing_preference_engine.restore();
-    passed &= expect(
-        missing_preference_restore.result == craybridge::windows::ipc::AccentResultCode::Success
-            && equal_registry(missing_preference_registry.values, missing_preference_original)
-            && missing_preference_registry.values.find({personalize, L"ColorPrevalence"})
-                == missing_preference_registry.values.end(),
-        "leaving Light should remove ColorPrevalence when it was originally absent");
-
-    FakeRegistry suspension_conflict_registry;
-    seed_registry(suspension_conflict_registry);
-    FakeNotifier suspension_conflict_notifier;
-    FakeJournal suspension_conflict_journal;
-    WindowsAccentEngine suspension_conflict_engine(
-        suspension_conflict_registry, suspension_conflict_notifier,
-        suspension_conflict_journal, {10, 0, 26100, VER_NT_WORKSTATION});
-    passed &= expect(suspension_conflict_engine.recover_pending(recovery_error),
-        "Accent suspension conflict test journal should initialize");
-    const auto conflict_setup = suspension_conflict_engine.apply({0x22, 0x33, 0x44});
-    passed &= expect(
-        conflict_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "Accent suspension conflict setup should apply a custom Accent");
-    suspension_conflict_registry.values[{personalize, L"ColorPrevalence"}] = dword(2);
-    const auto suspension_conflict = suspension_conflict_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        suspension_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
-            && (suspension_conflict.flags
-                & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0
-            && get_dword(suspension_conflict_registry, personalize, L"ColorPrevalence") == 2
-            && suspension_conflict_journal.data.accent_active,
-        "Light suspension must preserve an externally changed Start/taskbar preference and retain its journal");
-
-    FakeRegistry accent_rgb_conflict_registry;
-    seed_registry(accent_rgb_conflict_registry);
-    FakeNotifier accent_rgb_conflict_notifier;
-    FakeJournal accent_rgb_conflict_journal;
-    WindowsAccentEngine accent_rgb_conflict_engine(
-        accent_rgb_conflict_registry, accent_rgb_conflict_notifier,
-        accent_rgb_conflict_journal, {10, 0, 26100, VER_NT_WORKSTATION});
-    passed &= expect(accent_rgb_conflict_engine.recover_pending(recovery_error),
-        "Accent RGB conflict test journal should initialize");
-    const auto accent_rgb_conflict_setup =
-        accent_rgb_conflict_engine.apply({0x22, 0x33, 0x44});
-    passed &= expect(
-        accent_rgb_conflict_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "Accent RGB conflict setup should apply a custom color");
-    accent_rgb_conflict_registry.values[{dwm, L"AccentColor"}] = dword(0xFFABCDEFu);
-    const auto accent_rgb_conflict =
-        accent_rgb_conflict_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        accent_rgb_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
-            && (accent_rgb_conflict.flags
-                & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0
-            && get_dword(accent_rgb_conflict_registry, dwm, L"AccentColor") == 0xFFABCDEFu
-            && get_dword(accent_rgb_conflict_registry, personalize, L"ColorPrevalence") == 1
-            && accent_rgb_conflict_journal.data.accent_active,
-        "Light suspension must not overwrite an externally modified Accent RGB value");
 
     // Simulate helper termination after apply: a fresh engine instance must
     // use the persisted journal to recover before accepting Accent requests.
@@ -651,35 +413,6 @@ bool run_windows_accent_engine_tests() {
             && (ownership_restore.flags
                 & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0,
         "restore should report that a registry value was changed externally");
-
-    bool trace_preserved_external_value = false;
-    bool trace_restored_registry_value = false;
-    for (std::uint32_t index = 0;
-         index < ownership_restore.diagnostic_step_count
-             && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity;
-         ++index) {
-        const auto& step = ownership_restore.diagnostic_steps[index];
-        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
-            step.stage);
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::OwnershipCheck
-            && step.target_index == 0u
-            && step.status == static_cast<std::uint32_t>(
-                craybridge::windows::ipc::AccentDiagnosticStatus::Skipped)
-            && step.actual_dword == 0xFFABCDEFu) {
-            trace_preserved_external_value = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryReadback
-            && step.target_index == 1u
-            && step.status == static_cast<std::uint32_t>(
-                craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded)
-            && step.actual_dword == 0xC4112233u) {
-            trace_restored_registry_value = true;
-        }
-    }
-    passed &= expect(trace_preserved_external_value,
-        "restore trace should identify an externally changed registry value that was preserved");
-    passed &= expect(trace_restored_registry_value,
-        "restore trace should identify another registry value restored and read back successfully");
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
         "restore must preserve a value no longer owned by the bridge");
@@ -729,66 +462,10 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         write_failure_result.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed,
         "registry write error should be reported after journal rollback");
-
-    bool trace_identified_failed_write = false;
-    bool trace_identified_rollback = false;
-    for (std::uint32_t index = 0;
-         index < write_failure_result.diagnostic_step_count
-             && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity;
-         ++index) {
-        const auto& step = write_failure_result.diagnostic_steps[index];
-        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
-            step.stage);
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryWrite
-            && step.target_index == 0u
-            && step.status == static_cast<std::uint32_t>(
-                craybridge::windows::ipc::AccentDiagnosticStatus::Failed)
-            && step.win32_error == ERROR_ACCESS_DENIED) {
-            trace_identified_failed_write = true;
-        }
-        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::Rollback
-            && step.status == static_cast<std::uint32_t>(
-                craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded)) {
-            trace_identified_rollback = true;
-        }
-    }
-    passed &= expect(trace_identified_failed_write,
-        "failed registry write trace should expose its target and Win32 error");
-    passed &= expect(trace_identified_rollback,
-        "failed Accent apply trace should report its rollback result");
     passed &= expect(
         equal_registry(write_failure_registry.values, write_failure_original)
             && !write_failure_journal.data.accent_active,
         "failed apply should roll back values and clear the journal");
-
-    // A later target write failure during Light must restore the previous
-    // Accent session to the original baseline without losing its journal.
-    FakeRegistry light_write_failure_registry;
-    seed_registry(light_write_failure_registry);
-    light_write_failure_registry.values[{personalize, L"ColorPrevalence"}] = dword(1);
-    const auto light_write_failure_original = light_write_failure_registry.values;
-    FakeNotifier light_write_failure_notifier;
-    FakeJournal light_write_failure_journal;
-    WindowsAccentEngine light_write_failure_engine(
-        light_write_failure_registry, light_write_failure_notifier,
-        light_write_failure_journal, {10, 0, 26100, VER_NT_WORKSTATION});
-    passed &= expect(light_write_failure_engine.recover_pending(recovery_error),
-        "Light write-failure test journal should initialize");
-    const auto light_write_failure_setup =
-        light_write_failure_engine.apply({0x23, 0x45, 0x67});
-    passed &= expect(
-        light_write_failure_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "Light write-failure test should start with a custom Accent session");
-    light_write_failure_registry.fail_on_write_number =
-        light_write_failure_registry.write_calls + 4;
-    const auto light_write_failure =
-        light_write_failure_engine.disable_start_taskbar_accent({0x12, 0x34, 0x56});
-    passed &= expect(
-        light_write_failure.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed
-            && equal_registry(
-                light_write_failure_registry.values, light_write_failure_original)
-            && !light_write_failure_journal.data.accent_active,
-        "a later Accent write failure must roll back the partial hidden-color update and preserve the original baseline");
 
     FakeRegistry mismatch_registry;
     seed_registry(mismatch_registry);

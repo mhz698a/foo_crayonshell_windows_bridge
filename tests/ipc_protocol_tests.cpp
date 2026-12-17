@@ -28,10 +28,6 @@ bool run_ipc_protocol_tests() {
     passed &= expect(!is_valid_frame(frame), "newer protocol minor must fail");
 
     frame = make_frame(MessageType::Ping);
-    frame.protocol_minor = static_cast<std::uint16_t>(kProtocolMinor - 1u);
-    passed &= expect(is_valid_frame(frame), "older compatible protocol minor should pass");
-
-    frame = make_frame(MessageType::Ping);
     frame.payload_size = 1;
     passed &= expect(!is_valid_frame(frame), "unexpected ping payload must fail");
 
@@ -43,13 +39,6 @@ bool run_ipc_protocol_tests() {
 
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload));
     passed &= expect(is_valid_frame(frame), "accent result response size should pass");
-
-    frame = make_frame(MessageType::DisableAccentStartTaskbar, sizeof(AccentApplyPayload));
-    passed &= expect(is_valid_frame(frame),
-        "hidden Start/taskbar Accent request should carry the selected RGB color");
-    frame = make_frame(MessageType::DisableAccentStartTaskbar);
-    passed &= expect(!is_valid_frame(frame),
-        "hidden Start/taskbar Accent request must reject an empty payload");
 
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect accent result payload size must fail");
@@ -65,39 +54,6 @@ bool run_ipc_protocol_tests() {
 
     frame = make_frame(MessageType::SetTaskbarTint, sizeof(TaskbarApplyPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect taskbar tint payload size must fail");
-
-    frame = make_frame(MessageType::QueryAppearanceCapabilities);
-    passed &= expect(is_valid_frame(frame),
-        "Appearance capability query should use an empty request");
-
-    frame = make_frame(MessageType::AppearanceCapabilities,
-        sizeof(AppearanceCapabilitiesPayload));
-    passed &= expect(is_valid_frame(frame),
-        "Appearance capability response payload size should pass");
-
-    frame = make_frame(MessageType::QueryAppearanceStatus);
-    passed &= expect(is_valid_frame(frame),
-        "Appearance status query should use an empty request");
-
-    frame = make_frame(MessageType::AppearanceStatus,
-        sizeof(AppearanceStatusPayload));
-    passed &= expect(is_valid_frame(frame),
-        "Appearance status payload size should pass");
-
-    frame = make_frame(MessageType::ApplyAppearance,
-        sizeof(AppearanceApplyPayload));
-    passed &= expect(is_valid_frame(frame),
-        "Appearance apply payload size should pass");
-
-    frame = make_frame(MessageType::AppearanceResult,
-        sizeof(AppearanceResultPayload));
-    passed &= expect(is_valid_frame(frame),
-        "Appearance result payload size should pass");
-
-    frame = make_frame(MessageType::AppearanceResult,
-        sizeof(AppearanceResultPayload) + 1);
-    passed &= expect(!is_valid_frame(frame),
-        "incorrect Appearance result payload size must fail");
 
     frame = make_frame(MessageType::Ping);
     frame.flags = 1;

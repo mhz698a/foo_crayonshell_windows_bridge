@@ -60,7 +60,6 @@ The package and SHA-256 checksum are written to `dist/`. The package includes `C
 
 - [x] Wallpaper Engine interface, Windows COM implementation and independent recovery journal added on `feature/windows-wallpaper-engine`.
 - [x] Wallpaper IPC messages and bounded UTF-16 image-path payload added (protocol minor 2).
-- [x] Appearance IPC plus Start/taskbar Accent suspension command (protocol minor 4).
 - [x] Windows Agent initialization, startup recovery, apply/restore commands and orderly shutdown integration added.
 - [x] AgentProcess Wallpaper commands and helper-restart state handling added.
 - [x] Authenticated HTTP capability/status/apply/restore routes added.

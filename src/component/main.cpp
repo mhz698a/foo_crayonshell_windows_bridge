@@ -10,7 +10,6 @@
 
 #include <Windows.h>
 
-#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <cstdint>
@@ -102,184 +101,6 @@ std::string agent_health_error_json(
         + std::to_string(win32_error) + "},\"agentStartError\":"
         + std::to_string(start_error) + ",\"agentProcessId\":"
         + std::to_string(process_id) + "}";
-}
-
-
-std::atomic<std::uint64_t> g_bridge_operation_sequence{0};
-
-std::string bridge_operation_trace_json(
-    std::string_view operation,
-    DWORD agent_process_id,
-    std::uint64_t elapsed_ms) {
-    const auto operation_id = ++g_bridge_operation_sequence;
-    return "{\"operationId\":" + std::to_string(operation_id)
-        + ",\"operation\":\"" + std::string(operation)
-        + "\",\"agentProcessId\":" + std::to_string(agent_process_id)
-        + ",\"agentIpcDurationMs\":" + std::to_string(elapsed_ms) + "}";
-}
-
-std::string append_bridge_trace(std::string body, std::string_view trace) {
-    if (!body.empty() && body.back() == '}') body.pop_back();
-    body += ",\"bridgeTrace\":";
-    body += trace;
-    body += '}';
-    return body;
-}
-
-std::string accent_diagnostics_json(const ipc::AccentDiagnosticsPayload& value) {
-    const auto notification_result_name = [](std::uint32_t code) {
-        switch (code) {
-        case 1u: return "dispatched";
-        case 2u: return "failed";
-        case 3u: return "not-found";
-        default: return "not-run";
-        }
-    };
-    return std::string("{\"success\":true,\"workerRunning\":")
-        + (value.worker_running ? "true" : "false")
-        + ",\"notificationPending\":"
-        + (value.notification_pending ? "true" : "false")
-        + ",\"latestGeneration\":" + std::to_string(value.latest_generation)
-        + ",\"completedGeneration\":" + std::to_string(value.completed_generation)
-        + ",\"requestedRgb\":"
-        + (value.requested_rgb_valid ? std::to_string(value.requested_rgb) : "null")
-        + ",\"completedRgb\":"
-        + (value.completed_rgb_valid ? std::to_string(value.completed_rgb) : "null")
-        + ",\"settingsNotification\":\""
-        + notification_result_name(value.settings_notification_result)
-        + "\",\"themeNotification\":\""
-        + notification_result_name(value.theme_notification_result)
-        + "\",\"startMenuHostRefreshAttempted\":"
-        + (value.start_menu_host_refresh_attempted ? "true" : "false")
-        + ",\"startMenuHostRefreshFound\":"
-        + (value.start_menu_host_refresh_found ? "true" : "false")
-        + ",\"immersiveColorPolicyRefresh\":\""
-        + (value.immersive_color_policy_refresh_result == 1u ? "invoked"
-            : value.immersive_color_policy_refresh_result == 2u ? "unavailable"
-            : "not-run")
-        + "\",\"immersiveColorPolicyRefreshWin32Error\":"
-        + std::to_string(value.immersive_color_policy_refresh_error)
-        + ",\"taskbarWindowFound\":"
-        + (value.taskbar_window_found ? "true" : "false")
-        + ",\"taskbarWindowProcessId\":"
-        + (value.taskbar_window_process_id
-            ? std::to_string(value.taskbar_window_process_id) : "null")
-        + ",\"taskbarSettingsNotification\":\""
-        + notification_result_name(value.taskbar_settings_notification_result)
-        + "\",\"win32Error\":" + std::to_string(value.last_win32_error) + "}";
-}
-
-
-const char* accent_diagnostic_stage_name(std::uint32_t stage) noexcept {
-    using ipc::AccentDiagnosticStage;
-    switch (static_cast<AccentDiagnosticStage>(stage)) {
-    case AccentDiagnosticStage::Preflight: return "preflight";
-    case AccentDiagnosticStage::CapabilityCheck: return "capability-check";
-    case AccentDiagnosticStage::JournalLoad: return "journal-load";
-    case AccentDiagnosticStage::JournalValidation: return "journal-validation";
-    case AccentDiagnosticStage::BaselineRead: return "baseline-read";
-    case AccentDiagnosticStage::OwnershipCheck: return "ownership-check";
-    case AccentDiagnosticStage::JournalSave: return "journal-save";
-    case AccentDiagnosticStage::JournalExpectedSave: return "journal-expected-save";
-    case AccentDiagnosticStage::RegistryWrite: return "registry-write";
-    case AccentDiagnosticStage::RegistryReadback: return "registry-readback";
-    case AccentDiagnosticStage::FinalReadback: return "final-readback";
-    case AccentDiagnosticStage::NotificationQueue: return "notification-queue";
-    case AccentDiagnosticStage::EffectiveColorRead: return "effective-color-read";
-    case AccentDiagnosticStage::Rollback: return "rollback";
-    case AccentDiagnosticStage::RestoreJournal: return "restore-journal";
-    case AccentDiagnosticStage::OperationCompleted: return "operation-completed";
-    default: return "unknown";
-    }
-}
-
-const char* accent_diagnostic_status_name(std::uint32_t status) noexcept {
-    using ipc::AccentDiagnosticStatus;
-    switch (static_cast<AccentDiagnosticStatus>(status)) {
-    case AccentDiagnosticStatus::Succeeded: return "succeeded";
-    case AccentDiagnosticStatus::Failed: return "failed";
-    case AccentDiagnosticStatus::Skipped: return "skipped";
-    default: return "not-run";
-    }
-}
-
-const char* accent_diagnostic_target_name(std::uint32_t target) noexcept {
-    switch (target) {
-    case 0u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\AccentColor";
-    case 1u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\ColorizationColor";
-    case 2u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\ColorizationAfterglow";
-    case 3u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\AccentColorMenu";
-    case 4u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\StartColorMenu";
-    case 5u: return "HKCU\\Control Panel\\Desktop\\AutoColorization";
-    case 6u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\ColorPrevalence";
-    case 7u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\AccentPalette";
-    default: return "";
-    }
-}
-
-std::string accent_diagnostic_value_json(
-    std::uint32_t exists,
-    std::uint32_t type,
-    std::uint32_t size,
-    std::uint32_t dword,
-    const char* hex) {
-    return std::string("{\"exists\":") + (exists ? "true" : "false")
-        + ",\"type\":" + std::to_string(type)
-        + ",\"size\":" + std::to_string(size)
-        + ",\"dword\":"
-        + ((exists && type == REG_DWORD && size == sizeof(std::uint32_t))
-            ? std::to_string(dword) : "null")
-        + ",\"hex\":\"" + (hex ? hex : "") + "\"}";
-}
-
-std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) {
-    const auto step_count = (std::min)(
-        result.diagnostic_step_count, ipc::kAccentDiagnosticStepCapacity);
-    std::string output = "{\"stepCount\":" + std::to_string(step_count)
-        + ",\"steps\":[";
-    for (std::uint32_t index = 0; index < step_count; ++index) {
-        if (index != 0) output.push_back(',');
-        const auto& step = result.diagnostic_steps[index];
-        output += "{\"stage\":\"";
-        output += accent_diagnostic_stage_name(step.stage);
-        output += "\",\"target\":";
-        if (step.target_index == ipc::kAccentDiagnosticNoTarget) {
-            output += "null";
-        } else {
-            output += "\"";
-            const char* target_path = accent_diagnostic_target_name(step.target_index);
-            for (const char* character = target_path; *character != '\0'; ++character) {
-                if (*character == '\\') output += "\\\\";
-                else output.push_back(*character);
-            }
-            output += "\"";
-        }
-        output += ",\"targetIndex\":";
-        output += step.target_index == ipc::kAccentDiagnosticNoTarget
-            ? "null" : std::to_string(step.target_index);
-        output += ",\"status\":\"";
-        output += accent_diagnostic_status_name(step.status);
-        output += "\",\"win32Error\":" + std::to_string(step.win32_error)
-            + ",\"elapsedMs\":" + std::to_string(step.elapsed_ms)
-            + ",\"expected\":"
-            + accent_diagnostic_value_json(step.expected_exists, step.expected_type,
-                step.expected_size, step.expected_dword, step.expected_hex)
-            + ",\"actual\":"
-            + accent_diagnostic_value_json(step.actual_exists, step.actual_type,
-                step.actual_size, step.actual_dword, step.actual_hex) + "}";
-    }
-    output += "]}";
-    return output;
-}
-
-std::string append_accent_operation_trace(
-    std::string body,
-    const ipc::AccentResultPayload& result) {
-    if (!body.empty() && body.back() == '}') body.pop_back();
-    body += ",\"operationTrace\":";
-    body += accent_operation_trace_json(result);
-    body += '}';
-    return body;
 }
 
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
@@ -383,90 +204,6 @@ std::string wallpaper_status_json(const ipc::WallpaperStatusPayload& status) {
         + R"json(,"color":")json" + color
         + R"json(","externalChangesPreserved":)json"
         + (external_changes ? "true" : "false") + "}";
-}
-
-const char* appearance_mode_name(ipc::AppearanceMode mode) noexcept {
-    switch (mode) {
-    case ipc::AppearanceMode::Dark: return "dark";
-    case ipc::AppearanceMode::Light: return "light";
-    case ipc::AppearanceMode::Mixed: return "mixed";
-    default: return "unknown";
-    }
-}
-
-const char* appearance_state_name(ipc::AppearanceState state) noexcept {
-    switch (state) {
-    case ipc::AppearanceState::Unknown: return "unknown";
-    case ipc::AppearanceState::Restored: return "restored";
-    case ipc::AppearanceState::DarkApplied: return "dark-applied";
-    case ipc::AppearanceState::LightApplied: return "light-applied";
-    case ipc::AppearanceState::OwnershipConflict: return "ownership-conflict";
-    case ipc::AppearanceState::RecoveryPending: return "recovery-pending";
-    case ipc::AppearanceState::Unsupported: return "unsupported";
-    case ipc::AppearanceState::Error: return "error";
-    default: return "unknown";
-    }
-}
-
-const char* appearance_result_name(ipc::AppearanceResultCode result) noexcept {
-    switch (result) {
-    case ipc::AppearanceResultCode::Success: return "success";
-    case ipc::AppearanceResultCode::Unsupported: return "unsupported";
-    case ipc::AppearanceResultCode::RegistryReadFailed: return "registry-read-failed";
-    case ipc::AppearanceResultCode::RegistryWriteFailed: return "registry-write-failed";
-    case ipc::AppearanceResultCode::ReadbackMismatch: return "readback-mismatch";
-    case ipc::AppearanceResultCode::NotificationFailed: return "notification-failed";
-    case ipc::AppearanceResultCode::RestoreFailed: return "restore-failed";
-    case ipc::AppearanceResultCode::OwnershipConflict: return "ownership-conflict";
-    case ipc::AppearanceResultCode::RecoveryPending: return "recovery-pending";
-    case ipc::AppearanceResultCode::JournalFailure: return "journal-failure";
-    case ipc::AppearanceResultCode::JournalCorrupt: return "journal-corrupt";
-    default: return "unknown";
-    }
-}
-
-std::string appearance_status_json(const ipc::AppearanceStatusPayload& status) {
-    const bool snapshot_active =
-        (status.flags & ipc::kAppearanceStatusSnapshotActive) != 0;
-    const bool recovery_ready =
-        (status.flags & ipc::kAppearanceStatusRecoveryReady) != 0;
-    const bool external_changes =
-        (status.flags & ipc::kAppearanceStatusOwnershipConflict) != 0;
-    const bool success = status.state != ipc::AppearanceState::Error
-        && status.state != ipc::AppearanceState::RecoveryPending
-        && status.state != ipc::AppearanceState::OwnershipConflict;
-    return std::string("{\"success\":")
-        + (success ? "true" : "false")
-        + ",\"state\":\"" + appearance_state_name(status.state)
-        + "\",\"mode\":\"" + appearance_mode_name(status.mode)
-        + "\",\"win32Error\":" + std::to_string(status.win32_error)
-        + ",\"snapshotActive\":" + (snapshot_active ? "true" : "false")
-        + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
-        + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false")
-        + "}";
-}
-
-std::string appearance_result_json(const ipc::AppearanceResultPayload& result) {
-    const bool snapshot_active =
-        (result.flags & ipc::kAppearanceResultSnapshotActive) != 0;
-    const bool readback_verified =
-        (result.flags & ipc::kAppearanceResultReadbackVerified) != 0;
-    const bool notification_sent =
-        (result.flags & ipc::kAppearanceResultNotificationSent) != 0;
-    const bool external_changes =
-        (result.flags & ipc::kAppearanceResultOwnershipConflict) != 0;
-    const bool success = result.result == ipc::AppearanceResultCode::Success;
-    return std::string("{\"success\":")
-        + (success ? "true" : "false")
-        + ",\"status\":\"" + appearance_result_name(result.result)
-        + "\",\"mode\":\"" + appearance_mode_name(result.mode)
-        + "\",\"win32Error\":" + std::to_string(result.win32_error)
-        + ",\"windowsBuild\":" + std::to_string(result.windows_build)
-        + ",\"snapshotActive\":" + (snapshot_active ? "true" : "false")
-        + ",\"readbackVerified\":" + (readback_verified ? "true" : "false")
-        + ",\"notificationSent\":" + (notification_sent ? "true" : "false")
-        + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false")
-        + "}";
 }
 
 class ForegroundMonitor;
@@ -638,18 +375,11 @@ http::Response handle_request(
     if (request.method == "GET" && request.target == "/api/v1/accent/capabilities") {
         ipc::AccentCapabilitiesPayload capabilities{};
         unsigned long error = ERROR_SUCCESS;
-        const DWORD agent_pid = agent.process_id();
-        const auto ipc_started = std::chrono::steady_clock::now();
-        const bool queried = agent.query_accent_capabilities(capabilities, error);
-        const auto elapsed_ms = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - ipc_started).count());
-        const auto trace = bridge_operation_trace_json("accent.capabilities", agent_pid, elapsed_ms);
-        if (!queried) {
-            return {503, append_bridge_trace(agent_error_json(
+        if (!agent.query_accent_capabilities(capabilities, error)) {
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper could not return Accent Color capabilities.",
-                error), trace)};
+                error)};
         }
         const bool supported =
             (capabilities.flags & ipc::kAccentCapabilitySupported) != 0;
@@ -662,38 +392,21 @@ http::Response handle_request(
         const std::string provider = capabilities.provider
             == ipc::kAccentProviderWindows11RegistryV1
             ? "windows11-registry-v1" : "none";
-        auto body = std::string("{\"success\":true,\"supported\":")
-            + (supported ? "true" : "false")
-            + ",\"provider\":\"" + provider
-            + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
-            + ",\"minor\":" + std::to_string(capabilities.windows_minor)
-            + ",\"build\":" + std::to_string(capabilities.windows_build)
-            + "},\"registryAccess\":" + (registry_access ? "true" : "false")
-            + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
-            + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
-            + ",\"recoveryReady\":"
-            + ((capabilities.flags & ipc::kAccentCapabilityRecoveryReady) ? "true" : "false")
-            + "}";
-        return {200, append_bridge_trace(std::move(body), trace)};
-    }
-
-    if (request.method == "GET" && request.target == "/api/v1/accent/diagnostics") {
-        ipc::AccentDiagnosticsPayload diagnostics{};
-        unsigned long error = ERROR_SUCCESS;
-        const DWORD agent_pid = agent.process_id();
-        const auto ipc_started = std::chrono::steady_clock::now();
-        const bool queried = agent.query_accent_diagnostics(diagnostics, error);
-        const auto elapsed_ms = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - ipc_started).count());
-        const auto trace = bridge_operation_trace_json("accent.diagnostics", agent_pid, elapsed_ms);
-        if (!queried) {
-            return {503, append_bridge_trace(agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return Accent notification diagnostics.",
-                error), trace)};
-        }
-        return {200, append_bridge_trace(accent_diagnostics_json(diagnostics), trace)};
+        return {
+            200,
+            std::string("{\"success\":true,\"supported\":")
+                + (supported ? "true" : "false")
+                + ",\"provider\":\"" + provider
+                + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
+                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+                + ",\"build\":" + std::to_string(capabilities.windows_build)
+                + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"dwmQueryAvailable\":" + (dwm_query_available ? "true" : "false")
+                + ",\"paletteAvailable\":" + (palette_available ? "true" : "false")
+                + ",\"recoveryReady\":"
+                + ((capabilities.flags & ipc::kAccentCapabilityRecoveryReady) ? "true" : "false")
+                + "}"
+        };
     }
 
     if (request.method == "POST" && request.target == "/api/v1/accent/apply") {
@@ -706,50 +419,44 @@ http::Response handle_request(
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        const DWORD agent_pid = agent.process_id();
-        const auto ipc_started = std::chrono::steady_clock::now();
-        const bool exchanged = agent.apply_accent(color, result, error);
-        const auto elapsed_ms = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - ipc_started).count());
-        const auto trace = bridge_operation_trace_json("accent.apply", agent_pid, elapsed_ms);
-        if (!exchanged) {
-            return {503, append_bridge_trace(agent_error_json(
+        if (!agent.apply_accent(color, result, error)) {
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Accent Color request.",
-                error), trace)};
+                error)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
             const unsigned int status =
                 result.result == ipc::AccentResultCode::Unsupported ? 409 : 503;
-            auto body = std::string("{\"success\":false,\"status\":\"")
-                + accent_result_name(result.result)
-                + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                + ",\"windowsBuild\":" + std::to_string(result.windows_build)
-                + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
-            return {status, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
+            return {
+                status,
+                std::string("{\"success\":false,\"status\":\"")
+                    + accent_result_name(result.result)
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"windowsBuild\":" + std::to_string(result.windows_build) + "}"
+            };
         }
 
         const bool deferred_by_focus =
             (result.flags & ipc::kAccentResultDeferredByFocus) != 0;
-        auto body = std::string("{\"success\":true,\"status\":\"")
-            + (deferred_by_focus ? "deferred-by-focus" : "applied")
-            + "\",\"applied\":" + (deferred_by_focus ? "false" : "true")
-            + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
-            + ",\"windowsBuild\":" + std::to_string(result.windows_build)
-            + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
-            + ",\"effectiveStateVerified\":"
-            + ((result.flags & ipc::kAccentResultEffectiveStateVerified) ? "true" : "false")
-            + ",\"readbackVerified\":"
-            + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
-            + ",\"notificationSent\":"
-            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
-            + ",\"notificationQueued\":"
-            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
-            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation)
-            + ",\"paletteUpdated\":"
-            + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false") + "}";
-        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
+        return {
+            200,
+            std::string("{\"success\":true,\"status\":\"")
+                + (deferred_by_focus ? "deferred-by-focus" : "applied")
+                + "\",\"applied\":" + (deferred_by_focus ? "false" : "true")
+                + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
+                + ",\"windowsBuild\":" + std::to_string(result.windows_build)
+                + ",\"effectiveRgb\":" + std::to_string(result.effective_rgb)
+                + ",\"effectiveStateVerified\":"
+                + ((result.flags & ipc::kAccentResultEffectiveStateVerified) ? "true" : "false")
+                + ",\"readbackVerified\":"
+                + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
+                + ",\"notificationSent\":"
+                + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
+                + ",\"paletteUpdated\":"
+                + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false")
+                + "}"
+        };
     }
 
     if (request.method == "POST" && request.target == "/api/v1/accent/restore") {
@@ -761,183 +468,32 @@ http::Response handle_request(
 
         ipc::AccentResultPayload result{};
         unsigned long error = ERROR_SUCCESS;
-        const DWORD agent_pid = agent.process_id();
-        const auto ipc_started = std::chrono::steady_clock::now();
-        const bool exchanged = agent.restore_accent(result, error);
-        const auto elapsed_ms = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - ipc_started).count());
-        const auto trace = bridge_operation_trace_json("accent.restore", agent_pid, elapsed_ms);
-        if (!exchanged) {
-            return {503, append_bridge_trace(agent_error_json(
+        if (!agent.restore_accent(result, error)) {
+            return {503, agent_error_json(
                 "WINDOWS_AGENT_UNAVAILABLE",
                 "The Windows helper did not complete the Accent Color restore request.",
-                error), trace)};
+                error)};
         }
         if (result.result != ipc::AccentResultCode::Success) {
-            auto body = std::string("{\"success\":false,\"status\":\"")
-                + accent_result_name(result.result)
-                + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}";
-            return {503, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
+            return {
+                503,
+                std::string("{\"success\":false,\"status\":\"")
+                    + accent_result_name(result.result)
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}"
+            };
         }
         const bool external_changes_preserved =
             (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
-        auto body = std::string("{\"success\":true,\"status\":\"")
-            + (external_changes_preserved
-                ? "restored-with-external-changes" : "restored")
-            + "\",\"externalChangesPreserved\":"
-            + (external_changes_preserved ? "true" : "false")
-            + ",\"notificationQueued\":"
-            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
-            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
-        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
-    }
-
-    if (request.method == "POST"
-        && request.target == "/api/v1/accent/disable-start-taskbar") {
-        RgbColor color{};
-        if (!parse_accent_body(request.body, color)) {
-            return {400, error_json(
-                "INVALID_REQUEST_BODY",
-                "The Accent visibility endpoint requires a solid #RRGGBB color.")};
-        }
-
-        ipc::AccentResultPayload result{};
-        unsigned long error = ERROR_SUCCESS;
-        const DWORD agent_pid = agent.process_id();
-        const auto ipc_started = std::chrono::steady_clock::now();
-        const bool exchanged = agent.disable_accent_start_taskbar(color, result, error);
-        const auto elapsed_ms = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - ipc_started).count());
-        const auto trace = bridge_operation_trace_json(
-            "accent.disable-start-taskbar", agent_pid, elapsed_ms);
-        if (!exchanged) {
-            return {503, append_bridge_trace(agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not complete the Start/taskbar Accent suspension request.",
-                error), trace)};
-        }
-        if (result.result != ipc::AccentResultCode::Success) {
-            const bool ownership_conflict =
-                (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
-            auto body = std::string("{\"success\":false,\"status\":\"")
-                + (ownership_conflict ? "ownership-conflict" : accent_result_name(result.result))
-                + "\",\"win32Error\":" + std::to_string(result.win32_error)
-                + ",\"externalChangesPreserved\":"
-                + (ownership_conflict ? "true" : "false") + "}";
-            return {ownership_conflict ? 409u : 503u, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
-        }
-        auto body = std::string("{\"success\":true,\"status\":\"disabled-for-light"
-            "\",\"readbackVerified\":")
-            + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
-            + ",\"notificationSent\":"
-            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
-            + ",\"notificationQueued\":"
-            + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
-            + ",\"notificationGeneration\":" + std::to_string(result.notification_generation)
-            + ",\"snapshotActive\":"
-            + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
-            + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
-            + ",\"win32Error\":0}";
-        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
-    }
-
-    if (request.method == "GET" && request.target == "/api/v1/appearance/capabilities") {
-        ipc::AppearanceCapabilitiesPayload capabilities{};
-        unsigned long error = ERROR_SUCCESS;
-        if (!agent.query_appearance_capabilities(capabilities, error)) {
-            return {503, agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return Appearance capabilities.",
-                error)};
-        }
-        const bool supported =
-            (capabilities.flags & ipc::kAppearanceCapabilitySupported) != 0;
-        const bool registry_access =
-            (capabilities.flags & ipc::kAppearanceCapabilityRegistryAccess) != 0;
-        const bool workstation =
-            (capabilities.flags & ipc::kAppearanceCapabilityWorkstation) != 0;
-        const bool recovery_ready =
-            (capabilities.flags & ipc::kAppearanceCapabilityRecoveryReady) != 0;
-        const std::string provider =
-            capabilities.provider == ipc::kAppearanceProviderWindowsRegistryV1
-                ? "windows-registry-v1" : "none";
         return {
             200,
-            std::string("{\"success\":true,\"supported\":")
-                + (supported ? "true" : "false")
-                + ",\"provider\":\"" + provider
-                + "\",\"windows\":{\"major\":"
-                + std::to_string(capabilities.windows_major)
-                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
-                + ",\"build\":" + std::to_string(capabilities.windows_build)
-                + "},\"workstation\":" + (workstation ? "true" : "false")
-                + ",\"registryAccess\":" + (registry_access ? "true" : "false")
-                + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
-                + "}"
+            std::string("{\"success\":true,\"status\":\"")
+                + (external_changes_preserved
+                    ? "restored-with-external-changes" : "restored")
+                + "\",\"externalChangesPreserved\":"
+                + (external_changes_preserved ? "true" : "false") + "}"
         };
     }
 
-    if (request.method == "GET" && request.target == "/api/v1/appearance/status") {
-        ipc::AppearanceStatusPayload status{};
-        unsigned long error = ERROR_SUCCESS;
-        if (!agent.query_appearance_status(status, error)) {
-            return {503, agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper could not return the Appearance state.",
-                error)};
-        }
-        const unsigned int http_status =
-            status.state == ipc::AppearanceState::Unsupported
-                || status.state == ipc::AppearanceState::OwnershipConflict ? 409
-            : status.state == ipc::AppearanceState::Error
-                || status.state == ipc::AppearanceState::RecoveryPending ? 503 : 200;
-        return {http_status, appearance_status_json(status)};
-    }
-
-    if (request.method == "POST" && request.target == "/api/v1/appearance/apply") {
-        ipc::AppearanceMode mode = ipc::AppearanceMode::Unknown;
-        if (!parse_appearance_apply_body(request.body, mode)) {
-            return {400, error_json(
-                "INVALID_APPEARANCE_MODE",
-                "Expected exactly a JSON object with mode set to dark or light.")};
-        }
-        ipc::AppearanceResultPayload result{};
-        unsigned long error = ERROR_SUCCESS;
-        if (!agent.apply_appearance(mode, result, error)) {
-            return {503, agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not complete the Appearance request.",
-                error)};
-        }
-        const unsigned int http_status =
-            result.result == ipc::AppearanceResultCode::Success ? 200
-            : result.result == ipc::AppearanceResultCode::Unsupported
-                || result.result == ipc::AppearanceResultCode::OwnershipConflict
-                || result.result == ipc::AppearanceResultCode::RecoveryPending ? 409 : 503;
-        return {http_status, appearance_result_json(result)};
-    }
-
-    if (request.method == "POST" && request.target == "/api/v1/appearance/restore") {
-        if (!request.body.empty() && request.body != "{}") {
-            return {400, error_json(
-                "INVALID_REQUEST_BODY",
-                "The Appearance restore endpoint accepts an empty body or {} only.")};
-        }
-        ipc::AppearanceResultPayload result{};
-        unsigned long error = ERROR_SUCCESS;
-        if (!agent.restore_appearance(result, error)) {
-            return {503, agent_error_json(
-                "WINDOWS_AGENT_UNAVAILABLE",
-                "The Windows helper did not complete the Appearance restore request.",
-                error)};
-        }
-        const unsigned int http_status =
-            result.result == ipc::AppearanceResultCode::Success ? 200
-            : result.result == ipc::AppearanceResultCode::OwnershipConflict ? 409 : 503;
-        return {http_status, appearance_result_json(result)};
-    }
 
     if (request.method == "GET" && request.target == "/api/v1/taskbar/capabilities") {
         ipc::TaskbarCapabilitiesPayload capabilities{};
