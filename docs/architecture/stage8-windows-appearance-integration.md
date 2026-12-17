@@ -10,20 +10,12 @@ The Stage 8 CrayonShell integration test exercises the startup ordering and conf
 
 The Bridge test suite validates both typed modes, exact registry readback, retained Accent values in light mode, taskbar Accent suppression, preservation of the independent title-bar/window-border settings, durable journal recovery, notification retries and shutdown/IPC-loss restoration. The Stage 7 native CI run completed successfully for Win32/x64 components, Agent, TAP, and both native test suites.
 
-## Manual desktop validation
+## Manual desktop validation — confirmed by user
 
-The final integrated behavior still requires a real Windows desktop check:
-
-1. Apply `DarkAccentVisible` and verify Windows dark mode and the selected Accent on the taskbar.
-2. Apply `LightTaskbarNeutral` and verify Windows light mode, a white taskbar with black text, and retention of the selected Accent on other supported surfaces.
-3. Alternate modes and Accent colors rapidly; verify that the initial recovery baseline remains unchanged.
-4. Enter Default and verify restoration of the values still owned by the Bridge, while externally modified values remain preserved.
-5. Close foobar2000 with an active appearance session and verify the helper restores the baseline.
-6. Interrupt the Bridge/Agent connection and restart it; verify journal recovery completes before new commands are accepted.
-7. Compare the CrayonShell copied diagnostics with the Agent events in Windows Event Viewer.
+The user reports that the production Vite build completed successfully and that the integrated behavior produced the expected results on the Windows desktop. Manual validation of the integrated experience is therefore recorded as complete.
 
 ## Confirmation semantics
 
-A successful native operation confirms the reported write/readback and notification flags. It does not prove that Explorer has completed its visual repaint. The API must keep `visualConfirmation` as `not-verified` until a separate trusted visual observation exists.
+A successful native operation confirms the reported write/readback and notification flags. The Bridge itself does not inspect Explorer's final pixels, so the API continues to report `visualConfirmation: not-verified`. This machine-readable field describes the absence of automated pixel inspection; it does not contradict the user's separate manual confirmation.
 
-**Stage status:** native implementation and automated Bridge validation are complete. The full CrayonShell/Bridge desktop sequence remains pending manual confirmation.
+**Stage status:** native implementation, automated Bridge validation and user-reported desktop validation are complete.
