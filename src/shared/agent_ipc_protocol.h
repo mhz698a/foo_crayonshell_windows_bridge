@@ -43,7 +43,8 @@ enum class MessageType : std::uint16_t {
     AppearanceStatus = 27,
     ApplyAppearance = 28,
     RestoreAppearance = 29,
-    AppearanceResult = 30
+    AppearanceResult = 30,
+    DisableAccentStartTaskbar = 31
 };
 
 enum class AccentResultCode : std::uint32_t {
@@ -297,6 +298,7 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
     case MessageType::Acknowledgement:
     case MessageType::QueryAccentCapabilities:
     case MessageType::RestoreAccent:
+    case MessageType::DisableAccentStartTaskbar:
     case MessageType::QueryTaskbarCapabilities:
     case MessageType::RestoreTaskbarTint:
     case MessageType::QueryTaskbarStatus:
