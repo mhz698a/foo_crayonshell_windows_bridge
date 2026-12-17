@@ -427,6 +427,25 @@ bool AgentProcess::start(
             return false;
         }
 
+        // HELLO only proves that the IPC pipe is alive. Do not publish the
+        // helper as healthy until its durable appearance journal has actually
+        // been reconciled; otherwise a transient recovery failure can leave a
+        // connected agent permanently unable to accept Appearance commands.
+        ipc::WindowsAppearanceCapabilitiesPayload appearance_capabilities{};
+        if (!exchange_locked(
+                ipc::MessageType::QueryWindowsAppearanceCapabilities, nullptr, 0,
+                ipc::MessageType::WindowsAppearanceCapabilities,
+                &appearance_capabilities, sizeof(appearance_capabilities), error_code)) {
+            stop_locked();
+            return false;
+        }
+        if ((appearance_capabilities.flags
+                & ipc::kWindowsAppearanceCapabilityRecoveryReady) == 0) {
+            error_code = ERROR_INVALID_STATE;
+            stop_locked();
+            return false;
+        }
+
         // Native Windows Accent is persistent system personalization and must
         // be re-applied after helper restart regardless of foreground focus.
         if (has_desired_accent_) {
