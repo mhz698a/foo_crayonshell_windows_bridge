@@ -278,6 +278,57 @@ bool run_windows_accent_engine_tests() {
         notifier.last_requested_rgb.has_value()
             && *notifier.last_requested_rgb == 0x123456u,
         "apply should queue the latest requested Accent RGB for background coalescing");
+
+    bool traced_accent_color_write = false;
+    bool traced_accent_color_readback = false;
+    bool traced_palette_final_readback = false;
+    bool traced_notification_queue = false;
+    bool traced_completion = false;
+    const auto diagnostic_success = static_cast<std::uint32_t>(
+        craybridge::windows::ipc::AccentDiagnosticStatus::Succeeded);
+    for (std::uint32_t index = 0; index < applied.diagnostic_step_count
+            && index < craybridge::windows::ipc::kAccentDiagnosticStepCapacity; ++index) {
+        const auto& step = applied.diagnostic_steps[index];
+        const auto stage = static_cast<craybridge::windows::ipc::AccentDiagnosticStage>(
+            step.stage);
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryWrite
+            && step.target_index == 0u && step.status == diagnostic_success
+            && step.expected_dword == 0xFF563412u) {
+            traced_accent_color_write = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::RegistryReadback
+            && step.target_index == 0u && step.status == diagnostic_success
+            && step.actual_dword == 0xFF563412u) {
+            traced_accent_color_readback = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::FinalReadback
+            && step.target_index == 7u && step.status == diagnostic_success
+            && step.actual_type == REG_BINARY && step.actual_size == 32u) {
+            traced_palette_final_readback = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::NotificationQueue
+            && step.status == diagnostic_success) {
+            traced_notification_queue = true;
+        }
+        if (stage == craybridge::windows::ipc::AccentDiagnosticStage::OperationCompleted
+            && step.status == diagnostic_success) {
+            traced_completion = true;
+        }
+    }
+    passed &= expect(
+        applied.diagnostic_step_count > 0
+            && applied.diagnostic_step_count <= craybridge::windows::ipc::kAccentDiagnosticStepCapacity,
+        "Accent apply should return a bounded ordered diagnostic trace");
+    passed &= expect(traced_accent_color_write,
+        "diagnostic trace should identify the AccentColor registry write and expected DWORD");
+    passed &= expect(traced_accent_color_readback,
+        "diagnostic trace should expose the observed AccentColor readback DWORD");
+    passed &= expect(traced_palette_final_readback,
+        "diagnostic trace should expose the final AccentPalette byte count and type");
+    passed &= expect(traced_notification_queue,
+        "diagnostic trace should identify when the native notification was queued");
+    passed &= expect(traced_completion,
+        "diagnostic trace should mark completion of the Accent operation");
     passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
