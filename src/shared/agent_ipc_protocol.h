@@ -7,7 +7,7 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 3;
+inline constexpr std::uint16_t kProtocolMinor = 4;
 inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
 inline constexpr std::uint32_t kVariablePayloadSize =
     (std::numeric_limits<std::uint32_t>::max)();
