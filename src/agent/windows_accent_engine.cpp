@@ -122,21 +122,15 @@ DWORD open_current_user_key(
     return ::RegOpenKeyExW(HKEY_CURRENT_USER, path_copy.c_str(), 0, access, &key);
 }
 
-constexpr UINT kSettingsNotificationTimeoutMs = 2000;
-
-bool send_settings_notification(
+bool send_nonblocking_notification(
     UINT message,
-    WPARAM wparam,
-    LPARAM lparam,
+    const wchar_t* section,
     DWORD& error_code) noexcept {
-    DWORD_PTR ignored_result = 0;
     ::SetLastError(ERROR_SUCCESS);
-    if (!::SendMessageTimeoutW(
-            HWND_BROADCAST, message, wparam, lparam,
-            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            kSettingsNotificationTimeoutMs, &ignored_result)) {
+    const LPARAM payload = section ? reinterpret_cast<LPARAM>(section) : 0;
+    if (!::SendNotifyMessageW(HWND_BROADCAST, message, 0, payload)) {
         error_code = ::GetLastError();
-        if (error_code == ERROR_SUCCESS) error_code = ERROR_TIMEOUT;
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
         return false;
     }
     return true;
@@ -317,48 +311,26 @@ bool WindowsRegistryStore::erase(
     return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
 }
 
-bool WindowsSettingsNotifier::notify(
-    DWORD& error_code, std::uint32_t colorization_argb) noexcept {
-    // DWM colorization is a separate shell notification from the immersive
-    // settings broadcast. Explorer uses it to invalidate cached accent data.
-    // Prefer the exact ARGB value written to DWM; on restore of a previously
-    // absent value, fall back to the effective value Windows reports.
-    BOOL opaque_blend = FALSE;
-    DWORD effective_argb = 0;
-    if (SUCCEEDED(::DwmGetColorizationColor(&effective_argb, &opaque_blend))) {
-        if (colorization_argb == 0) colorization_argb = effective_argb;
-    }
+bool WindowsSettingsNotifier::notify(DWORD& error_code) noexcept {
+    // Settings notifies the shell with ImmersiveColorSet. SendNotifyMessage is
+    // asynchronous for other threads, avoiding one-second waits per window
+    // while the agent holds its single-request IPC pipe.
+    bool success = send_nonblocking_notification(
+        WM_SETTINGCHANGE, L"ImmersiveColorSet", error_code);
+    DWORD first_error = success ? ERROR_SUCCESS : error_code;
 
-    DWORD first_error = ERROR_SUCCESS;
-    if (colorization_argb != 0
-        && !send_settings_notification(
-            WM_DWMCOLORIZATIONCOLORCHANGED,
-            static_cast<WPARAM>(colorization_argb),
-            static_cast<LPARAM>(opaque_blend ? TRUE : FALSE),
-            first_error)) {
-        error_code = first_error;
-        return false;
-    }
-
-    // Deliver the same ImmersiveColorSet + theme-change sequence used by
-    // Windows Settings. SendMessageTimeout makes the Bridge wait for the
-    // top-level windows to process the update (bounded even for hung apps),
-    // instead of reporting success after merely queueing an async broadcast.
-    if (!send_settings_notification(
-            WM_SETTINGCHANGE, 0,
-            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), first_error)
-        || !send_settings_notification(
-            WM_THEMECHANGED, 0, 0, first_error)) {
-        error_code = first_error;
-        return false;
+    DWORD theme_error = ERROR_SUCCESS;
+    if (!send_nonblocking_notification(WM_THEMECHANGED, nullptr, theme_error)) {
+        success = false;
+        if (first_error == ERROR_SUCCESS) first_error = theme_error;
     }
 
     // StartMenuExperienceHost caches AccentPalette separately from registry
     // values. Refresh only that host; never restart explorer.exe.
     restart_start_menu_host();
 
-    error_code = ERROR_SUCCESS;
-    return true;
+    error_code = success ? ERROR_SUCCESS : first_error;
+    return success;
 }
 
 bool WindowsSettingsNotifier::read_effective_color(
@@ -531,21 +503,9 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed) {
-        // Read the value that actually remains after ownership-aware restore.
-        // It may differ from the original snapshot when an external change was
-        // detected and deliberately preserved.
-        RegistryValue restored_colorization;
-        if (!registry_.read(
-                kDwmKey, L"ColorizationColor", restored_colorization, first_error)) {
-            error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
-            return false;
-        }
-        const auto restored_colorization_argb = read_dword(&restored_colorization, 0);
-        if (!notifier_.notify(first_error, restored_colorization_argb)) {
-            error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
-            return false;
-        }
+    if (changed && !notifier_.notify(first_error)) {
+        error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+        return false;
     }
 
     if (!journal_.clear(error_code)) return false;
@@ -891,7 +851,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         }
         result.flags |= ipc::kAccentResultReadbackVerified;
 
-        if (!notifier_.notify(error, to_argb(color, colorization_alpha))) {
+        if (!notifier_.notify(error)) {
             rollback(ipc::AccentResultCode::NotificationFailed, error);
             return result;
         }
