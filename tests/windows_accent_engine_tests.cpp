@@ -139,9 +139,11 @@ public:
     bool succeeds = true;
     bool effective_query_succeeds = true;
     std::uint32_t effective_rgb = 0;
+    std::uint32_t last_colorization_argb = 0;
 
-    bool notify(DWORD& error_code) noexcept override {
+    bool notify(DWORD& error_code, std::uint32_t colorization_argb) noexcept override {
         ++calls;
+        last_colorization_argb = colorization_argb;
         error_code = succeeds ? ERROR_SUCCESS : ERROR_TIMEOUT;
         return succeeds;
     }
@@ -277,6 +279,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(registry, dwm, L"ColorizationColor") == 0xC4123456u,
         "DWM ColorizationColor should retain its original alpha channel");
+    passed &= expect(
+        notifier.last_colorization_argb == 0xC4123456u,
+        "the shell colorization notification should carry the exact ARGB written to DWM");
     passed &= expect(
         get_dword(registry, desktop, L"AutoColorization") == 0,
         "manual accent should disable wallpaper auto-colorization while active");
@@ -419,6 +424,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
+    passed &= expect(
+        notifier.last_colorization_argb == 0xC4112233u,
+        "restore should notify the shell with the journal's original DWM colorization value");
     const auto palette_after_restore = registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         palette_after_restore != registry.values.end()
