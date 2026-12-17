@@ -124,13 +124,55 @@ DWORD open_current_user_key(
     return ::RegOpenKeyExW(HKEY_CURRENT_USER, path_copy.c_str(), 0, access, &key);
 }
 
+constexpr UINT kShellWindowNotificationTimeoutMs = 250;
+
 bool send_settings_notification(
     UINT message,
     WPARAM wparam,
     LPARAM lparam,
     DWORD& error_code) noexcept {
-    // SendNotifyMessageW posts the system notification to other processes
-    // without waiting for their window procedures to finish.
+    if (message == WM_SETTINGCHANGE && lparam != 0) {
+        // WM_SETTINGCHANGE carries the "ImmersiveColorSet" string pointer.
+        // Win32 asynchronous message APIs cannot marshal pointer parameters
+        // for system messages, so preserve that payload with bounded sends to
+        // the shell taskbar windows only. This function runs on the notifier
+        // worker, never on the IPC request thread.
+        const std::array<HWND, 2> shell_windows{{
+            ::FindWindowW(L"Shell_TrayWnd", nullptr),
+            ::FindWindowW(L"Shell_SecondaryTrayWnd", nullptr)
+        }};
+        bool found_shell_window = false;
+        DWORD first_error = ERROR_SUCCESS;
+
+        for (std::size_t index = 0; index < shell_windows.size(); ++index) {
+            const HWND target = shell_windows[index];
+            if (!target || (index != 0 && target == shell_windows[0])) continue;
+            found_shell_window = true;
+
+            DWORD_PTR ignored_result = 0;
+            ::SetLastError(ERROR_SUCCESS);
+            if (!::SendMessageTimeoutW(
+                    target, message, wparam, lparam,
+                    SMTO_ABORTIFHUNG,
+                    kShellWindowNotificationTimeoutMs, &ignored_result)) {
+                DWORD current_error = ::GetLastError();
+                if (current_error == ERROR_SUCCESS) current_error = ERROR_TIMEOUT;
+                if (first_error == ERROR_SUCCESS) first_error = current_error;
+            }
+        }
+
+        if (found_shell_window) {
+            error_code = first_error;
+            return first_error == ERROR_SUCCESS;
+        }
+
+        // If the shell taskbar windows are not available yet, request a
+        // generic refresh for all top-level windows without a pointer payload.
+        lparam = 0;
+    }
+
+    // WM_THEMECHANGED (and the pointer-free fallback above) can be broadcast
+    // asynchronously without waiting for any recipient's window procedure.
     ::SetLastError(ERROR_SUCCESS);
     if (!::SendNotifyMessageW(HWND_BROADCAST, message, wparam, lparam)) {
         error_code = ::GetLastError();
@@ -389,7 +431,7 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
 
         DWORD settings_error = ERROR_SUCCESS;
         DWORD theme_error = ERROR_SUCCESS;
-        const bool settings_queued = send_settings_notification(
+        const bool settings_dispatched = send_settings_notification(
             WM_SETTINGCHANGE, 0,
             reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), settings_error);
         const bool theme_queued = send_settings_notification(
@@ -402,22 +444,22 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
                 notification_pending_ || notification_generation_ != batch_generation;
         }
 
-        if (settings_queued && theme_queued && !superseded_by_newer_request) {
+        if (settings_dispatched && theme_queued && !superseded_by_newer_request) {
             // StartMenuExperienceHost caches AccentPalette separately from
             // registry values. Refresh it off the IPC thread, never Explorer.
             restart_start_menu_host();
         }
 
-        if (!settings_queued || !theme_queued) {
-            const DWORD error = !settings_queued ? settings_error : theme_error;
+        if (!settings_dispatched || !theme_queued) {
+            const DWORD error = !settings_dispatched ? settings_error : theme_error;
             std::array<wchar_t, 160> details{};
             if (requested_rgb.has_value()) {
                 _snwprintf_s(details.data(), details.size(), _TRUNCATE,
-                    L"Could not queue shell refresh for Accent 0x%06X.",
+                    L"Could not dispatch shell refresh for Accent 0x%06X.",
                     static_cast<unsigned>(*requested_rgb & 0x00FFFFFFu));
             } else {
                 _snwprintf_s(details.data(), details.size(), _TRUNCATE,
-                    L"Could not queue shell refresh after Accent restoration.");
+                    L"Could not dispatch shell refresh after Accent restoration.");
             }
             event_log::report(
                 event_log::Level::Warning,
