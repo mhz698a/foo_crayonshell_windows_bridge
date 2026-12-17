@@ -503,7 +503,11 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed && !notifier_.notify(first_error)) {
+    // An active journal can represent a previous restore that already wrote
+    // the original registry values but failed while notifying the shell or
+    // clearing the journal. Retry the notification on every recovery attempt,
+    // even when this pass did not need another registry write.
+    if (!notifier_.notify(first_error)) {
         error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
         return false;
     }
