@@ -101,6 +101,7 @@ Añadir operaciones tipadas al protocolo existente, con versión compatible y ta
 - Consultar estado actual y estado de recuperación.
 - Aplicar `Dark` o `Light`.
 - Restaurar Appearance.
+- Suspender el color de énfasis de Inicio/barra mediante Accent Engine, conservando su journal original.
 
 La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, una operación sin parámetros que suspende `Personalize\\ColorPrevalence` usando el journal de Accent ya existente.
 
