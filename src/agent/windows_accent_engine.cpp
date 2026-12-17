@@ -110,6 +110,66 @@ bool same_value(const RegistryValue& left, const RegistryValue& right) noexcept 
             || (left.type == right.type && left.data == right.data));
 }
 
+using AccentDiagnosticClock = std::chrono::steady_clock;
+
+std::uint32_t accent_target_index(
+    std::wstring_view key_path,
+    std::wstring_view value_name) noexcept {
+    for (std::size_t index = 0; index < kAccentTargets.size(); ++index) {
+        if (key_path == kAccentTargets[index].key
+            && value_name == kAccentTargets[index].name) {
+            return static_cast<std::uint32_t>(index);
+        }
+    }
+    return ipc::kAccentDiagnosticNoTarget;
+}
+
+void append_accent_diagnostic_step(
+    ipc::AccentResultPayload& result,
+    ipc::AccentDiagnosticStage stage,
+    std::uint32_t target_index,
+    ipc::AccentDiagnosticStatus status,
+    DWORD win32_error,
+    AccentDiagnosticClock::time_point started,
+    const RegistryValue* expected = nullptr,
+    const RegistryValue* actual = nullptr) noexcept {
+    if (result.diagnostic_step_count >= ipc::kAccentDiagnosticStepCapacity) return;
+
+    auto& step = result.diagnostic_steps[result.diagnostic_step_count++];
+    step.stage = static_cast<std::uint32_t>(stage);
+    step.target_index = target_index;
+    step.status = static_cast<std::uint32_t>(status);
+    step.win32_error = win32_error;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        AccentDiagnosticClock::now() - started).count();
+    step.elapsed_ms = elapsed <= 0 ? 0u
+        : elapsed > static_cast<decltype(elapsed)>((std::numeric_limits<std::uint32_t>::max)())
+            ? (std::numeric_limits<std::uint32_t>::max)()
+            : static_cast<std::uint32_t>(elapsed);
+
+    const auto copy_value = [](const RegistryValue* value,
+                               std::uint32_t& exists,
+                               std::uint32_t& type,
+                               std::uint32_t& size,
+                               std::uint32_t& dword) noexcept {
+        if (!value) return;
+        exists = value->exists ? 1u : 0u;
+        type = value->type;
+        size = value->data.size() > (std::numeric_limits<std::uint32_t>::max)()
+            ? (std::numeric_limits<std::uint32_t>::max)()
+            : static_cast<std::uint32_t>(value->data.size());
+        if (value->exists && value->type == REG_DWORD
+            && value->data.size() == sizeof(std::uint32_t)) {
+            std::memcpy(&dword, value->data.data(), sizeof(dword));
+        }
+    };
+
+    copy_value(expected, step.expected_exists, step.expected_type,
+        step.expected_size, step.expected_dword);
+    copy_value(actual, step.actual_exists, step.actual_type,
+        step.actual_size, step.actual_dword);
+}
+
 DWORD open_current_user_key(
     std::wstring_view path,
     REGSAM access,
