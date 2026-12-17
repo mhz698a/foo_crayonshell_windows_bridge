@@ -623,6 +623,17 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
                     return result;
                 }
                 if (!same_value(current, entry.expected)) {
+                    // A Light-mode neutralization must not replace values
+                    // changed externally during the active Accent session.
+                    // Ordinary custom-color updates retain the established
+                    // behavior of adopting a newly observed restore baseline.
+                    if (!show_start_taskbar
+                        && !same_value(current, entry.original)) {
+                        result.result = ipc::AccentResultCode::RestoreFailed;
+                        result.win32_error = ERROR_REVISION_MISMATCH;
+                        result.flags |= ipc::kAccentResultOwnershipConflict;
+                        return result;
+                    }
                     entry.original = std::move(current);
                 }
             }
