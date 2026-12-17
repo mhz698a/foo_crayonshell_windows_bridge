@@ -706,7 +706,7 @@ http::Response handle_request(
                 + "\",\"win32Error\":" + std::to_string(result.win32_error)
                 + ",\"windowsBuild\":" + std::to_string(result.windows_build)
                 + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
-            return {status, append_bridge_trace(std::move(body), trace)};
+            return {status, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
         }
 
         const bool deferred_by_focus =
@@ -728,7 +728,7 @@ http::Response handle_request(
             + ",\"notificationGeneration\":" + std::to_string(result.notification_generation)
             + ",\"paletteUpdated\":"
             + ((result.flags & ipc::kAccentResultPaletteUpdated) ? "true" : "false") + "}";
-        return {200, append_bridge_trace(std::move(body), trace)};
+        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
     }
 
     if (request.method == "POST" && request.target == "/api/v1/accent/restore") {
@@ -757,7 +757,7 @@ http::Response handle_request(
             auto body = std::string("{\"success\":false,\"status\":\"")
                 + accent_result_name(result.result)
                 + "\",\"win32Error\":" + std::to_string(result.win32_error) + "}";
-            return {503, append_bridge_trace(std::move(body), trace)};
+            return {503, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
         }
         const bool external_changes_preserved =
             (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
@@ -769,7 +769,7 @@ http::Response handle_request(
             + ",\"notificationQueued\":"
             + ((result.flags & ipc::kAccentResultNotificationQueued) ? "true" : "false")
             + ",\"notificationGeneration\":" + std::to_string(result.notification_generation) + "}";
-        return {200, append_bridge_trace(std::move(body), trace)};
+        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
     }
 
     if (request.method == "POST"
@@ -805,7 +805,7 @@ http::Response handle_request(
                 + "\",\"win32Error\":" + std::to_string(result.win32_error)
                 + ",\"externalChangesPreserved\":"
                 + (ownership_conflict ? "true" : "false") + "}";
-            return {ownership_conflict ? 409u : 503u, append_bridge_trace(std::move(body), trace)};
+            return {ownership_conflict ? 409u : 503u, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
         }
         auto body = std::string("{\"success\":true,\"status\":\"disabled-for-light"
             "\",\"readbackVerified\":")
@@ -819,7 +819,7 @@ http::Response handle_request(
             + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
             + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
             + ",\"win32Error\":0}";
-        return {200, append_bridge_trace(std::move(body), trace)};
+        return {200, append_bridge_trace(append_accent_operation_trace(std::move(body), result), trace)};
     }
 
     if (request.method == "GET" && request.target == "/api/v1/appearance/capabilities") {
