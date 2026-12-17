@@ -7,7 +7,7 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 7;
+inline constexpr std::uint16_t kProtocolMinor = 8;
 inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
 inline constexpr std::uint32_t kVariablePayloadSize =
     (std::numeric_limits<std::uint32_t>::max)();
@@ -267,6 +267,11 @@ struct AccentDiagnosticsPayload {
     std::uint32_t start_menu_host_refresh_attempted = 0;
     std::uint32_t start_menu_host_refresh_found = 0;
     std::uint32_t last_win32_error = 0;
+    std::uint32_t immersive_color_policy_refresh_result = 0;
+    std::uint32_t immersive_color_policy_refresh_error = 0;
+    std::uint32_t taskbar_window_found = 0;
+    std::uint32_t taskbar_window_process_id = 0;
+    std::uint32_t taskbar_settings_notification_result = 0;
 };
 
 struct TaskbarCapabilitiesPayload {
@@ -350,7 +355,7 @@ static_assert(sizeof(AccentApplyPayload) == 4);
 static_assert(sizeof(AccentDiagnosticStepPayload) == 13u * sizeof(std::uint32_t) + 2u * 65u);
 static_assert(sizeof(AccentResultPayload) == 32u
     + kAccentDiagnosticStepCapacity * sizeof(AccentDiagnosticStepPayload));
-static_assert(sizeof(AccentDiagnosticsPayload) == 52);
+static_assert(sizeof(AccentDiagnosticsPayload) == 72);
 static_assert(sizeof(TaskbarCapabilitiesPayload) == 20);
 static_assert(sizeof(TaskbarApplyPayload) == 8);
 static_assert(sizeof(TaskbarStatusPayload) == 28);

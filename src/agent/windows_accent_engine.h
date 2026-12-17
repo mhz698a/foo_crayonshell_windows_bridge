@@ -149,6 +149,11 @@ private:
     std::uint32_t theme_notification_result_ = 0;
     std::uint32_t start_menu_host_refresh_attempted_ = 0;
     std::uint32_t start_menu_host_refresh_found_ = 0;
+    std::uint32_t immersive_color_policy_refresh_result_ = 0;
+    DWORD immersive_color_policy_refresh_error_ = ERROR_SUCCESS;
+    std::uint32_t taskbar_window_found_ = 0;
+    std::uint32_t taskbar_window_process_id_ = 0;
+    std::uint32_t taskbar_settings_notification_result_ = 0;
     DWORD last_notification_error_ = ERROR_SUCCESS;
     bool latest_rgb_valid_ = false;
     bool completed_rgb_valid_ = false;

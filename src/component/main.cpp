@@ -131,6 +131,7 @@ std::string accent_diagnostics_json(const ipc::AccentDiagnosticsPayload& value) 
         switch (code) {
         case 1u: return "dispatched";
         case 2u: return "failed";
+        case 3u: return "not-found";
         default: return "not-run";
         }
     };
@@ -152,7 +153,20 @@ std::string accent_diagnostics_json(const ipc::AccentDiagnosticsPayload& value) 
         + (value.start_menu_host_refresh_attempted ? "true" : "false")
         + ",\"startMenuHostRefreshFound\":"
         + (value.start_menu_host_refresh_found ? "true" : "false")
-        + ",\"win32Error\":" + std::to_string(value.last_win32_error) + "}";
+        + ",\"immersiveColorPolicyRefresh\":\""
+        + (value.immersive_color_policy_refresh_result == 1u ? "invoked"
+            : value.immersive_color_policy_refresh_result == 2u ? "unavailable"
+            : "not-run")
+        + "\",\"immersiveColorPolicyRefreshWin32Error\":"
+        + std::to_string(value.immersive_color_policy_refresh_error)
+        + ",\"taskbarWindowFound\":"
+        + (value.taskbar_window_found ? "true" : "false")
+        + ",\"taskbarWindowProcessId\":"
+        + (value.taskbar_window_process_id
+            ? std::to_string(value.taskbar_window_process_id) : "null")
+        + ",\"taskbarSettingsNotification\":\""
+        + notification_result_name(value.taskbar_settings_notification_result)
+        + "\",\"win32Error\":" + std::to_string(value.last_win32_error) + "}";
 }
 
 

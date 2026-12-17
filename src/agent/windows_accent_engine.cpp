@@ -239,6 +239,56 @@ bool send_settings_notification(
     return true;
 }
 
+// uxtheme.dll ordinal 104 is the private RefreshImmersiveColorPolicyState
+// routine used by Windows shell/theme integrations to invalidate immersive
+// color policy caches. It is optional: the normal message broadcasts remain
+// the supported fallback when this export is absent.
+bool refresh_immersive_color_policy_state(DWORD& error_code) noexcept {
+    HMODULE uxtheme = ::LoadLibraryExW(
+        L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!uxtheme) {
+        error_code = ::GetLastError();
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_MOD_NOT_FOUND;
+        return false;
+    }
+
+    using RefreshImmersiveColorPolicyStateFn = void (WINAPI*)();
+    const auto refresh = reinterpret_cast<RefreshImmersiveColorPolicyStateFn>(
+        ::GetProcAddress(uxtheme, MAKEINTRESOURCEA(104)));
+    if (!refresh) {
+        error_code = ::GetLastError();
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_PROC_NOT_FOUND;
+        ::FreeLibrary(uxtheme);
+        return false;
+    }
+
+    // This undocumented function returns void. "Invoked" only confirms that
+    // the export existed and was called; it does not claim Explorer repainted.
+    refresh();
+    ::FreeLibrary(uxtheme);
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
+bool send_taskbar_settings_notification(HWND taskbar_window, DWORD& error_code) noexcept {
+    DWORD_PTR ignored_result = 0;
+    ::SetLastError(ERROR_SUCCESS);
+    if (!::SendMessageTimeoutW(
+            taskbar_window,
+            WM_SETTINGCHANGE,
+            0,
+            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"),
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            kShellSettingsBroadcastTimeoutMs,
+            &ignored_result)) {
+        error_code = ::GetLastError();
+        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
+        return false;
+    }
+    error_code = ERROR_SUCCESS;
+    return true;
+}
+
 bool restart_start_menu_host() noexcept {
     bool restarted = false;
     DWORD current_session = 0;
@@ -460,6 +510,11 @@ bool WindowsSettingsNotifier::notify(
         theme_notification_result_ = 0;
         start_menu_host_refresh_attempted_ = 0;
         start_menu_host_refresh_found_ = 0;
+        immersive_color_policy_refresh_result_ = 0;
+        immersive_color_policy_refresh_error_ = ERROR_SUCCESS;
+        taskbar_window_found_ = 0;
+        taskbar_window_process_id_ = 0;
+        taskbar_settings_notification_result_ = 0;
         last_notification_error_ = ERROR_SUCCESS;
         notification_pending_ = true;
         if (notification_generation) *notification_generation = notification_generation_;
@@ -497,6 +552,13 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
         notification_pending_ = false;
         lock.unlock();
 
+        // Refresh this helper's immersive color policy cache before notifying
+        // the shell. The ordinal is private and optional; its availability and
+        // error are surfaced independently from the documented broadcasts.
+        DWORD immersive_refresh_error = ERROR_SUCCESS;
+        const bool immersive_refresh_invoked =
+            refresh_immersive_color_policy_state(immersive_refresh_error);
+
         DWORD settings_error = ERROR_SUCCESS;
         DWORD theme_error = ERROR_SUCCESS;
         const bool settings_dispatched = send_settings_notification(
@@ -504,6 +566,18 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
             reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), settings_error);
         const bool theme_queued = send_settings_notification(
             WM_THEMECHANGED, 0, 0, theme_error);
+
+        // HWND_BROADCAST can report success while a hung window is skipped.
+        // Probe the primary taskbar window directly so diagnostics distinguish
+        // a successful broadcast from Explorer actually processing the update.
+        HWND taskbar_window = ::FindWindowW(L"Shell_TrayWnd", nullptr);
+        DWORD taskbar_process_id = 0;
+        DWORD taskbar_settings_error = ERROR_SUCCESS;
+        const bool taskbar_window_found = taskbar_window != nullptr;
+        const bool taskbar_settings_dispatched = taskbar_window_found
+            && send_taskbar_settings_notification(
+                taskbar_window, taskbar_settings_error);
+        if (!taskbar_window_found) taskbar_settings_error = ERROR_FILE_NOT_FOUND;
 
         bool superseded_by_newer_request = false;
         {
@@ -524,7 +598,9 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
         }
 
         const DWORD dispatch_error = !settings_dispatched ? settings_error
-            : !theme_queued ? theme_error : ERROR_SUCCESS;
+            : !theme_queued ? theme_error
+            : taskbar_window_found && !taskbar_settings_dispatched
+                ? taskbar_settings_error : ERROR_SUCCESS;
         if (dispatch_error != ERROR_SUCCESS) {
             std::array<wchar_t, 160> details{};
             if (requested_rgb.has_value()) {
@@ -549,6 +625,15 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
         theme_notification_result_ = theme_queued ? 1u : 2u;
         start_menu_host_refresh_attempted_ = host_refresh_attempted ? 1u : 0u;
         start_menu_host_refresh_found_ = host_refresh_found ? 1u : 0u;
+        immersive_color_policy_refresh_result_ = immersive_refresh_invoked ? 1u : 2u;
+        immersive_color_policy_refresh_error_ = immersive_refresh_error;
+        taskbar_window_found_ = taskbar_window_found ? 1u : 0u;
+        if (taskbar_window_found) {
+            (void)::GetWindowThreadProcessId(taskbar_window, &taskbar_process_id);
+        }
+        taskbar_window_process_id_ = taskbar_process_id;
+        taskbar_settings_notification_result_ = !taskbar_window_found ? 3u
+            : taskbar_settings_dispatched ? 1u : 2u;
         last_notification_error_ = dispatch_error;
         if (stopping_ && !notification_pending_) return;
     }
@@ -570,6 +655,14 @@ ipc::AccentDiagnosticsPayload WindowsSettingsNotifier::get_diagnostics() const n
     result.start_menu_host_refresh_attempted = start_menu_host_refresh_attempted_;
     result.start_menu_host_refresh_found = start_menu_host_refresh_found_;
     result.last_win32_error = last_notification_error_;
+    result.immersive_color_policy_refresh_result =
+        immersive_color_policy_refresh_result_;
+    result.immersive_color_policy_refresh_error =
+        immersive_color_policy_refresh_error_;
+    result.taskbar_window_found = taskbar_window_found_;
+    result.taskbar_window_process_id = taskbar_window_process_id_;
+    result.taskbar_settings_notification_result =
+        taskbar_settings_notification_result_;
     return result;
 }
 
