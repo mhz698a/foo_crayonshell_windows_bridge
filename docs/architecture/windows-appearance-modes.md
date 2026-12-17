@@ -44,7 +44,7 @@ Las claves y nombres de valor son constantes nativas allowlisted. El protocolo n
 - Notifica al shell/aplicaciones mediante el mecanismo validado para Windows.
 - Verifica lectura posterior y resultado efectivo cuando exista una señal fiable.
 
-Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. Antes de aplicar Light, CrayonShell invoca la operación de suspensión del Accent Engine: esta escribe y verifica REG_DWORD 0 en Personalize\\ColorPrevalence, notifica a Windows y conserva activo el journal original de Accent. Así Windows puede renderizar la barra clara nativa sin color de énfasis. No se pinta un Brush ni se envía un RGB.
+Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. Antes de aplicar Light, CrayonShell invoca la operación del Accent Engine: fija todos los valores internos RGB y AccentPalette al azul clásico `#0078D7`, establece y verifica `REG_DWORD 0` en `Personalize\\ColorPrevalence`, notifica a Windows y conserva activo el journal original de Accent. Así se elimina el RGB personalizado anterior, mientras Inicio y la barra de tareas siguen sin mostrar el azul. No se pinta un Brush ni se envía el color de la regla.
 
 ## No solapamiento con Windows Accent Engine
 
@@ -103,7 +103,7 @@ Añadir operaciones tipadas al protocolo existente, con versión compatible y ta
 - Restaurar Appearance.
 - Suspender el color de énfasis de Inicio/barra mediante Accent Engine, conservando su journal original.
 
-La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, una operación sin parámetros que suspende `Personalize\\ColorPrevalence` usando el journal de Accent ya existente.
+La API HTTP autenticada debe exponer rutas acotadas bajo `/api/v1/appearance`. El payload de aplicación solo admite una enumeración cerrada (`dark` o `light`); no admite rutas, claves, nombres de valor ni comandos. El Accent Engine expone además `POST /api/v1/accent/disable-start-taskbar`, una operación sin parámetros que aplica el azul clásico `#0078D7` al conjunto de valores Accent y mantiene `Personalize\\ColorPrevalence=0` usando el journal de Accent ya existente.
 
 La operación debe diferenciar:
 - Aplicación confirmada.
