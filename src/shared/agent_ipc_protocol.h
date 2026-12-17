@@ -347,7 +347,7 @@ struct AppearanceStatusPayload {
 static_assert(sizeof(FrameHeader) == 16);
 static_assert(sizeof(AccentCapabilitiesPayload) == 20);
 static_assert(sizeof(AccentApplyPayload) == 4);
-static_assert(sizeof(AccentDiagnosticStepPayload) == 13u * sizeof(std::uint32_t));
+static_assert(sizeof(AccentDiagnosticStepPayload) == 13u * sizeof(std::uint32_t) + 2u * 65u);
 static_assert(sizeof(AccentResultPayload) == 32u
     + kAccentDiagnosticStepCapacity * sizeof(AccentDiagnosticStepPayload));
 static_assert(sizeof(AccentDiagnosticsPayload) == 52);
