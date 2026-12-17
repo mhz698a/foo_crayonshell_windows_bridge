@@ -700,7 +700,7 @@ bool WindowsAppearanceJournalStore::clear(DWORD& error_code) noexcept {
 
 bool WindowsAppearanceNotifier::notify(DWORD& error_code) noexcept {
     constexpr UINT kNotificationTimeoutMs = 2000;
-    const auto broadcast = [](UINT message, LPARAM payload, DWORD& failure) noexcept {
+    const auto broadcast = [&](UINT message, LPARAM payload, DWORD& failure) noexcept {
         DWORD_PTR ignored_result = 0;
         ::SetLastError(ERROR_SUCCESS);
         if (!::SendMessageTimeoutW(
