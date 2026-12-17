@@ -57,20 +57,32 @@ bool run_agent_ipc_tests() {
     if (passed
         && (capabilities.flags
             & craybridge::windows::ipc::kAccentCapabilitySupported) != 0) {
+        constexpr craybridge::windows::RgbColor light_accent{0x12, 0x34, 0x56};
         craybridge::windows::ipc::AccentResultPayload suspended{};
-        if (!agent.disable_accent_start_taskbar(suspended, error)
+        if (!agent.disable_accent_start_taskbar(light_accent, suspended, error)
             || suspended.result != craybridge::windows::ipc::AccentResultCode::Success
-            || suspended.applied_rgb != 0x0078D7u
+            || suspended.applied_rgb != 0x00123456u
             || (suspended.flags
                 & craybridge::windows::ipc::kAccentResultReadbackVerified) == 0
             || (suspended.flags
                 & craybridge::windows::ipc::kAccentResultNotificationSent) == 0) {
-            std::cerr << "Start/taskbar Accent suspension IPC failed with Win32 error "
+            std::cerr << "Hidden custom Accent IPC failed with Win32 error "
                       << error << ".\n";
             passed = false;
         }
+
+        // The desired RGB and hidden Start/taskbar visibility must survive an
+        // Agent helper restart, then the original system Accent must restore.
+        if (passed) {
+            agent.stop();
+            if (!agent.start(helper, journal, error)) {
+                std::cerr << "Hidden Accent replay after helper restart failed with Win32 error "
+                          << error << ".\n";
+                passed = false;
+            }
+        }
         if (passed && !agent.restore_accent(restore, error)) {
-            std::cerr << "Start/taskbar Accent suspension restore IPC failed with Win32 error "
+            std::cerr << "Hidden custom Accent restore IPC failed with Win32 error "
                       << error << ".\n";
             passed = false;
         }
