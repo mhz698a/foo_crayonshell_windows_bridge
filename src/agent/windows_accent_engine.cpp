@@ -197,7 +197,7 @@ DWORD open_current_user_key(
     return ::RegOpenKeyExW(HKEY_CURRENT_USER, path_copy.c_str(), 0, access, &key);
 }
 
-constexpr UINT kShellWindowNotificationTimeoutMs = 250;
+constexpr UINT kShellSettingsBroadcastTimeoutMs = 5000;
 
 bool send_settings_notification(
     UINT message,
@@ -206,46 +206,29 @@ bool send_settings_notification(
     DWORD& error_code) noexcept {
     if (message == WM_SETTINGCHANGE && lparam != 0) {
         // WM_SETTINGCHANGE carries the "ImmersiveColorSet" string pointer.
-        // Win32 asynchronous message APIs cannot marshal pointer parameters
-        // for system messages, so preserve that payload with bounded sends to
-        // the shell taskbar windows only. This function runs on the notifier
-        // worker, never on the IPC request thread.
-        const std::array<HWND, 2> shell_windows{{
-            ::FindWindowW(L"Shell_TrayWnd", nullptr),
-            ::FindWindowW(L"Shell_SecondaryTrayWnd", nullptr)
-        }};
-        bool found_shell_window = false;
-        DWORD first_error = ERROR_SUCCESS;
-
-        for (std::size_t index = 0; index < shell_windows.size(); ++index) {
-            const HWND target = shell_windows[index];
-            if (!target || (index != 0 && target == shell_windows[0])) continue;
-            found_shell_window = true;
-
-            DWORD_PTR ignored_result = 0;
-            ::SetLastError(ERROR_SUCCESS);
-            if (!::SendMessageTimeoutW(
-                    target, message, wparam, lparam,
-                    SMTO_ABORTIFHUNG,
-                    kShellWindowNotificationTimeoutMs, &ignored_result)) {
-                DWORD current_error = ::GetLastError();
-                if (current_error == ERROR_SUCCESS) current_error = ERROR_TIMEOUT;
-                if (first_error == ERROR_SUCCESS) first_error = current_error;
-            }
+        // It must be sent synchronously so USER32 can marshal that pointer
+        // safely across processes. Microsoft documents HWND_BROADCAST with
+        // SendMessageTimeout for this message; sending only to Shell_TrayWnd
+        // is not equivalent and can miss other top-level shell participants.
+        // This function runs on the dedicated notifier worker, not the IPC
+        // request thread. Give responsive windows enough time and skip hung
+        // windows rather than freezing Accent requests in foobar2000.
+        DWORD_PTR ignored_result = 0;
+        ::SetLastError(ERROR_SUCCESS);
+        if (!::SendMessageTimeoutW(
+                HWND_BROADCAST, message, wparam, lparam,
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                kShellSettingsBroadcastTimeoutMs, &ignored_result)) {
+            error_code = ::GetLastError();
+            if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
+            return false;
         }
-
-        if (found_shell_window) {
-            error_code = first_error;
-            return first_error == ERROR_SUCCESS;
-        }
-
-        // If the shell taskbar windows are not available yet, request a
-        // generic refresh for all top-level windows without a pointer payload.
-        lparam = 0;
+        error_code = ERROR_SUCCESS;
+        return true;
     }
 
-    // WM_THEMECHANGED (and the pointer-free fallback above) can be broadcast
-    // asynchronously without waiting for any recipient's window procedure.
+    // WM_THEMECHANGED has no pointer payload, so the asynchronous broadcast
+    // is safe and does not wait for every top-level window procedure.
     ::SetLastError(ERROR_SUCCESS);
     if (!::SendNotifyMessageW(HWND_BROADCAST, message, wparam, lparam)) {
         error_code = ::GetLastError();
@@ -531,9 +514,11 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
 
         bool host_refresh_attempted = false;
         bool host_refresh_found = false;
-        if (settings_dispatched && theme_queued && !superseded_by_newer_request) {
+        if (theme_queued && !superseded_by_newer_request) {
             // StartMenuExperienceHost caches AccentPalette separately from
             // registry values. Refresh it off the IPC thread, never Explorer.
+            // Keep this fallback even when WM_SETTINGCHANGE times out: the
+            // registry palette has already been committed and verified.
             host_refresh_attempted = true;
             host_refresh_found = restart_start_menu_host();
         }
@@ -1330,6 +1315,12 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
             if (!readback_matches) {
                 rollback(ipc::AccentResultCode::ReadbackMismatch, readback_error);
                 return result;
+            }
+            if (target.key_path == kExplorerAccentKey
+                && target.value_name == L"AccentPalette") {
+                // Report paletteUpdated only after its exact registry bytes
+                // have passed the final readback verification.
+                result.flags |= ipc::kAccentResultPaletteUpdated;
             }
         }
         result.flags |= ipc::kAccentResultReadbackVerified;
