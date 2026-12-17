@@ -454,6 +454,29 @@ bool run_windows_accent_engine_tests() {
                 == missing_preference_registry.values.end(),
         "leaving Light should remove ColorPrevalence when it was originally absent");
 
+    FakeRegistry suspension_conflict_registry;
+    seed_registry(suspension_conflict_registry);
+    FakeNotifier suspension_conflict_notifier;
+    FakeJournal suspension_conflict_journal;
+    WindowsAccentEngine suspension_conflict_engine(
+        suspension_conflict_registry, suspension_conflict_notifier,
+        suspension_conflict_journal, {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(suspension_conflict_engine.recover_pending(recovery_error),
+        "Accent suspension conflict test journal should initialize");
+    const auto conflict_setup = suspension_conflict_engine.apply({0x22, 0x33, 0x44});
+    passed &= expect(
+        conflict_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "Accent suspension conflict setup should apply a custom Accent");
+    suspension_conflict_registry.values[{personalize, L"ColorPrevalence"}] = dword(2);
+    const auto suspension_conflict = suspension_conflict_engine.disable_start_taskbar_accent();
+    passed &= expect(
+        suspension_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
+            && (suspension_conflict.flags
+                & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0
+            && get_dword(suspension_conflict_registry, personalize, L"ColorPrevalence") == 2
+            && suspension_conflict_journal.data.accent_active,
+        "Light suspension must preserve an externally changed Start/taskbar preference and retain its journal");
+
     // Simulate helper termination after apply: a fresh engine instance must
     // use the persisted journal to recover before accepting Accent requests.
     notifier.effective_rgb = 0x654321;
