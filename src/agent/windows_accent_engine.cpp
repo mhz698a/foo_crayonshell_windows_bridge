@@ -51,6 +51,8 @@ constexpr std::array<ValueSpec, 8> kAccentTargets{{
     {kExplorerAccentKey, L"AccentPalette"}
 }};
 
+constexpr RgbColor kWindowsClassicAccentBlue{0x00, 0x78, 0xD7};
+
 std::uint32_t read_dword(const RegistryValue* value, std::uint32_t fallback) noexcept {
     if (!value || !value->exists || value->type != REG_DWORD
         || value->data.size() != sizeof(std::uint32_t)) {
@@ -801,7 +803,7 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
 ipc::AccentResultPayload WindowsAccentEngine::disable_start_taskbar_accent() noexcept {
     // Windows' classic default Accent blue. Keep the underlying Accent values
     // neutralized while ColorPrevalence remains disabled for Start/taskbar.
-    return apply(RgbColor{0x00, 0x78, 0xD7}, false);
+    return apply(kWindowsClassicAccentBlue, false);
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
