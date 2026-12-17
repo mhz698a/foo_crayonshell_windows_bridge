@@ -40,6 +40,7 @@ const wchar_t* ipc_operation_name(ipc::MessageType type) noexcept {
     case ipc::MessageType::RestoreAppearance: return L"appearance.restore";
     case ipc::MessageType::ApplyAccent: return L"accent.apply";
     case ipc::MessageType::RestoreAccent: return L"accent.restore";
+    case ipc::MessageType::DisableAccentStartTaskbar: return L"accent.disable-start-taskbar";
     case ipc::MessageType::QueryTaskbarCapabilities: return L"taskbar.capabilities";
     case ipc::MessageType::SetTaskbarTint: return L"taskbar.apply";
     case ipc::MessageType::RestoreTaskbarTint: return L"taskbar.restore";
@@ -644,6 +645,15 @@ bool AgentProcess::restore_accent(
     has_desired_accent_ = false;
     return exchange_locked(
         ipc::MessageType::RestoreAccent, nullptr, 0,
+        ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::disable_accent_start_taskbar(
+    ipc::AccentResultPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::DisableAccentStartTaskbar, nullptr, 0,
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
 }
 
