@@ -272,6 +272,9 @@ bool run_windows_accent_engine_tests() {
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
     passed &= expect(
+        (applied.flags & craybridge::windows::ipc::kAccentResultPaletteUpdated) != 0,
+        "AccentPalette should be reported updated only after its exact final registry readback succeeds");
+    passed &= expect(
         applied.notification_generation == 1,
         "apply should expose the native notification generation for diagnostics");
     passed &= expect(
@@ -440,8 +443,10 @@ bool run_windows_accent_engine_tests() {
             && (suspended_for_light.flags
                 & craybridge::windows::ipc::kAccentResultReadbackVerified) != 0
             && (suspended_for_light.flags
+                & craybridge::windows::ipc::kAccentResultPaletteUpdated) != 0
+            && (suspended_for_light.flags
                 & craybridge::windows::ipc::kAccentResultNotificationSent) != 0,
-        "Light transition should apply the selected hidden Accent, verify readback and notify Windows");
+        "Light transition should apply and verify the hidden AccentPalette, then queue the native refresh");
     passed &= expect(
         get_dword(registry, personalize, L"ColorPrevalence") == 0,
         "Light transition must keep the Start/taskbar Accent preference disabled");
