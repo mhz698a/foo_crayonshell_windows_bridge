@@ -844,7 +844,9 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
 
     result.result = ipc::AccentResultCode::Success;
     result.win32_error = ERROR_SUCCESS;
-    if (had_active_journal && changed) {
+    if (had_active_journal) {
+        // restore_journal also retries notifications when registry values
+        // were restored by an earlier attempt and no further write was needed.
         result.flags |= ipc::kAccentResultNotificationSent;
     }
     if (ownership_conflict) {
