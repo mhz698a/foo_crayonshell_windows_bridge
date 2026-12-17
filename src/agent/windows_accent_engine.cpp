@@ -419,12 +419,14 @@ bool WindowsAccentEngine::validate_journal(
         const bool palette_entry = entry.key_path == kExplorerAccentKey
             && entry.value_name == L"AccentPalette";
         const bool expected_is_original = same_value(entry.expected, entry.original);
-        const bool expected_valid = expected_is_original || (palette_entry
-            ? entry.expected.type == REG_BINARY && entry.expected.data.size() == 32
-            : entry.expected.type == REG_DWORD
-                && entry.expected.data.size() == sizeof(std::uint32_t));
+        const bool expected_valid = expected_is_original || (entry.expected.exists
+            && (palette_entry
+                ? entry.expected.type == REG_BINARY && entry.expected.data.size() == 32
+                : entry.expected.type == REG_DWORD
+                    && entry.expected.data.size() == sizeof(std::uint32_t)));
         if (entry.original.data.size() > 64 * 1024
-            || !entry.expected.exists || !expected_valid) {
+            || entry.expected.data.size() > 64 * 1024
+            || !expected_valid) {
             return false;
         }
     }
@@ -937,7 +939,11 @@ ipc::AccentResultPayload WindowsAccentEngine::disable_start_taskbar_accent() noe
             DWORD read_error = ERROR_SUCCESS;
             const bool read_ok = registry_.read(
                 kPersonalizeKey, L"ColorPrevalence", observed, read_error);
-            if (!read_ok || !same_value(observed, disabled_value)) {
+            if (!read_ok) {
+                // The write outcome is unknown. Keep the committed recovery
+                // journal and fail closed until the registry can be inspected.
+                recovery_ready_ = false;
+            } else if (!same_value(observed, disabled_value)) {
                 const bool reverted = had_active_journal
                     ? journal_.save(previous_data, read_error)
                     : journal_.clear(read_error);
