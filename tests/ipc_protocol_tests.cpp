@@ -40,6 +40,10 @@ bool run_ipc_protocol_tests() {
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload));
     passed &= expect(is_valid_frame(frame), "accent result response size should pass");
 
+    frame = make_frame(MessageType::DisableAccentStartTaskbar);
+    passed &= expect(is_valid_frame(frame),
+        "Start/taskbar Accent suspension should use an empty request");
+
     frame = make_frame(MessageType::AccentResult, sizeof(AccentResultPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect accent result payload size must fail");
 
