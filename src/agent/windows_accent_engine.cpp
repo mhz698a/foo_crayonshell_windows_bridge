@@ -913,7 +913,11 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
                         result.flags |= ipc::kAccentResultOwnershipConflict;
                         return result;
                     }
+                    append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::OwnershipCheck,
+                        target_index, ipc::AccentDiagnosticStatus::Succeeded,
+                        ERROR_SUCCESS, diagnostic_started, &entry.expected, &current);
                     entry.original = std::move(current);
+                    continue;
                 }
                 append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::OwnershipCheck,
                     target_index, ipc::AccentDiagnosticStatus::Succeeded,
@@ -1289,20 +1293,45 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
     result.windows_build = version_.build;
     RecoveryJournalData data;
     DWORD error = ERROR_SUCCESS;
+    auto diagnostic_started = AccentDiagnosticClock::now();
     if (!journal_.load(data, error)) {
+        append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::JournalLoad,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error, diagnostic_started);
         result.result = ipc::AccentResultCode::RestoreFailed;
         result.win32_error = error;
+        append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::OperationCompleted,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error, AccentDiagnosticClock::now());
         return result;
     }
+    append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::JournalLoad,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, diagnostic_started);
     const bool had_active_journal = data.accent_active;
 
     bool ownership_conflict = false;
     bool changed = false;
+    diagnostic_started = AccentDiagnosticClock::now();
     if (!restore_journal(error, ownership_conflict, changed)) {
+        append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::RestoreJournal,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error, diagnostic_started);
         recovery_ready_ = false;
         result.result = ipc::AccentResultCode::RestoreFailed;
         result.win32_error = error;
+        append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::OperationCompleted,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Failed,
+            error, AccentDiagnosticClock::now());
         return result;
+    }
+    append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::RestoreJournal,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, diagnostic_started);
+    if (had_active_journal && changed) {
+        append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::NotificationQueue,
+            ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+            ERROR_SUCCESS, AccentDiagnosticClock::now());
     }
 
     result.result = ipc::AccentResultCode::Success;
@@ -1315,6 +1344,9 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
         result.flags |= ipc::kAccentResultOwnershipConflict;
     }
     recovery_ready_ = true;
+    append_accent_diagnostic_step(result, ipc::AccentDiagnosticStage::OperationCompleted,
+        ipc::kAccentDiagnosticNoTarget, ipc::AccentDiagnosticStatus::Succeeded,
+        ERROR_SUCCESS, AccentDiagnosticClock::now());
     return result;
 }
 
