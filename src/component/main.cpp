@@ -154,6 +154,114 @@ std::string accent_diagnostics_json(const ipc::AccentDiagnosticsPayload& value) 
         + ",\"win32Error\":" + std::to_string(value.last_win32_error) + "}";
 }
 
+
+const char* accent_diagnostic_stage_name(std::uint32_t stage) noexcept {
+    using ipc::AccentDiagnosticStage;
+    switch (static_cast<AccentDiagnosticStage>(stage)) {
+    case AccentDiagnosticStage::Preflight: return "preflight";
+    case AccentDiagnosticStage::CapabilityCheck: return "capability-check";
+    case AccentDiagnosticStage::JournalLoad: return "journal-load";
+    case AccentDiagnosticStage::JournalValidation: return "journal-validation";
+    case AccentDiagnosticStage::BaselineRead: return "baseline-read";
+    case AccentDiagnosticStage::OwnershipCheck: return "ownership-check";
+    case AccentDiagnosticStage::JournalSave: return "journal-save";
+    case AccentDiagnosticStage::JournalExpectedSave: return "journal-expected-save";
+    case AccentDiagnosticStage::RegistryWrite: return "registry-write";
+    case AccentDiagnosticStage::RegistryReadback: return "registry-readback";
+    case AccentDiagnosticStage::FinalReadback: return "final-readback";
+    case AccentDiagnosticStage::NotificationQueue: return "notification-queue";
+    case AccentDiagnosticStage::EffectiveColorRead: return "effective-color-read";
+    case AccentDiagnosticStage::Rollback: return "rollback";
+    case AccentDiagnosticStage::RestoreJournal: return "restore-journal";
+    case AccentDiagnosticStage::OperationCompleted: return "operation-completed";
+    default: return "unknown";
+    }
+}
+
+const char* accent_diagnostic_status_name(std::uint32_t status) noexcept {
+    using ipc::AccentDiagnosticStatus;
+    switch (static_cast<AccentDiagnosticStatus>(status)) {
+    case AccentDiagnosticStatus::Succeeded: return "succeeded";
+    case AccentDiagnosticStatus::Failed: return "failed";
+    case AccentDiagnosticStatus::Skipped: return "skipped";
+    default: return "not-run";
+    }
+}
+
+const char* accent_diagnostic_target_name(std::uint32_t target) noexcept {
+    switch (target) {
+    case 0u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\AccentColor";
+    case 1u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\ColorizationColor";
+    case 2u: return "HKCU\\Software\\Microsoft\\Windows\\DWM\\ColorizationAfterglow";
+    case 3u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\AccentColorMenu";
+    case 4u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\StartColorMenu";
+    case 5u: return "HKCU\\Control Panel\\Desktop\\AutoColorization";
+    case 6u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\ColorPrevalence";
+    case 7u: return "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent\\AccentPalette";
+    default: return "";
+    }
+}
+
+std::string accent_diagnostic_value_json(
+    std::uint32_t exists,
+    std::uint32_t type,
+    std::uint32_t size,
+    std::uint32_t dword) {
+    return std::string("{\\"exists\\":") + (exists ? "true" : "false")
+        + ",\\"type\\":" + std::to_string(type)
+        + ",\\"size\\":" + std::to_string(size)
+        + ",\\"dword\\":"
+        + ((exists && type == REG_DWORD && size == sizeof(std::uint32_t))
+            ? std::to_string(dword) : "null") + "}";
+}
+
+std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) {
+    const auto step_count = (std::min)(
+        result.diagnostic_step_count, ipc::kAccentDiagnosticStepCapacity);
+    std::string output = "{\\"stepCount\\":" + std::to_string(step_count)
+        + ",\\"steps\\":[";
+    for (std::uint32_t index = 0; index < step_count; ++index) {
+        if (index != 0) output.push_back(',');
+        const auto& step = result.diagnostic_steps[index];
+        const char* target = accent_diagnostic_target_name(step.target_index);
+        output += "{\\"stage\\":\\"";
+        output += accent_diagnostic_stage_name(step.stage);
+        output += "\\",\\"target\\":";
+        if (step.target_index == ipc::kAccentDiagnosticNoTarget) {
+            output += "null";
+        } else {
+            output += "\\";
+            output += target;
+            output += "\\";
+        }
+        output += ",\\"targetIndex\\":";
+        output += step.target_index == ipc::kAccentDiagnosticNoTarget
+            ? "null" : std::to_string(step.target_index);
+        output += ",\\"status\\":\\"";
+        output += accent_diagnostic_status_name(step.status);
+        output += "\\",\\"win32Error\\":" + std::to_string(step.win32_error)
+            + ",\\"elapsedMs\\":" + std::to_string(step.elapsed_ms)
+            + ",\\"expected\\":"
+            + accent_diagnostic_value_json(step.expected_exists, step.expected_type,
+                step.expected_size, step.expected_dword)
+            + ",\\"actual\\":"
+            + accent_diagnostic_value_json(step.actual_exists, step.actual_type,
+                step.actual_size, step.actual_dword) + "}";
+    }
+    output += "]}";
+    return output;
+}
+
+std::string append_accent_operation_trace(
+    std::string body,
+    const ipc::AccentResultPayload& result) {
+    if (!body.empty() && body.back() == '}') body.pop_back();
+    body += ",\\"operationTrace\\":";
+    body += accent_operation_trace_json(result);
+    body += '}';
+    return body;
+}
+
 const char* accent_result_name(ipc::AccentResultCode result) noexcept {
     switch (result) {
     case ipc::AccentResultCode::Success: return "success";
