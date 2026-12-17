@@ -467,7 +467,8 @@ http::Response handle_request(
                 + "},\\"registryAccess\\":" + (registry_access ? "true" : "false")
                 + ",\\"themeValuesAvailable\\":" + (theme_values ? "true" : "false")
                 + ",\\"accentValuesAvailable\\":" + (accent_values ? "true" : "false")
-                + ",\\"recoveryReady\\":" + (recovery_ready ? "true" : "false") + "}"
+                + ",\\"recoveryReady\\":" + (recovery_ready ? "true" : "false")
+                + ",\\"visualConfirmation\\":\\"not-available\\"}"
         };
     }
 
@@ -502,7 +503,7 @@ http::Response handle_request(
                     ? (status.taskbar_accent_visible != 0 ? "true" : "false") : "null")
                 + ",\\"accentColor\\":"
                 + (accent_known ? std::string("\\\"") + accent_color + "\\\"" : "null")
-                + "}"
+                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
         };
     }
 
@@ -558,7 +559,8 @@ http::Response handle_request(
                 + ",\\"notificationSent\\":" + (notified ? "true" : "false")
                 + ",\\"sessionActive\\":" + (snapshot ? "true" : "false")
                 + ",\\"taskbarAccentSuppressed\\":" + (taskbar_suppressed ? "true" : "false")
-                + ",\\"externalChangesPreserved\\":" + (ownership_conflict ? "true" : "false") + "}"
+                + ",\\"externalChangesPreserved\\":" + (ownership_conflict ? "true" : "false")
+                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
         };
     }
 
@@ -594,7 +596,8 @@ http::Response handle_request(
                 + (external_changes ? "restored-with-external-changes" : "restored")
                 + "\\",\\"externalChangesPreserved\\":"
                 + (external_changes ? "true" : "false")
-                + ",\\"notificationSent\\":" + (notified ? "true" : "false") + "}"
+                + ",\\"notificationSent\\":" + (notified ? "true" : "false")
+                + ",\\"visualConfirmation\\":\\"not-verified\\"}"
         };
     }
 
