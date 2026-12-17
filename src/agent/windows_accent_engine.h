@@ -80,7 +80,7 @@ private:
 class IWindowsSettingsNotifier {
 public:
     virtual ~IWindowsSettingsNotifier() = default;
-    virtual bool notify(DWORD& error_code, std::uint32_t colorization_argb = 0) noexcept = 0;
+    virtual bool notify(DWORD& error_code) noexcept = 0;
     virtual bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept = 0;
 };
 
@@ -115,7 +115,7 @@ public:
 
 class WindowsSettingsNotifier final : public IWindowsSettingsNotifier {
 public:
-    bool notify(DWORD& error_code, std::uint32_t colorization_argb = 0) noexcept override;
+    bool notify(DWORD& error_code) noexcept override;
     bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept override;
 };
 
