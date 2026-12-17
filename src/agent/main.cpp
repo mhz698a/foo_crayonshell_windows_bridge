@@ -245,6 +245,47 @@ int run_agent(
             break;
         }
 
+        case MessageType::QueryWindowsAppearanceCapabilities: {
+            const auto capabilities = accent.appearance_capabilities();
+            if (!send_message(pipe, MessageType::WindowsAppearanceCapabilities,
+                    &capabilities, sizeof(capabilities))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::QueryWindowsAppearanceStatus: {
+            const auto status = accent.appearance_status();
+            if (!send_message(pipe, MessageType::WindowsAppearanceStatus,
+                    &status, sizeof(status))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::ApplyWindowsAppearance: {
+            ipc::WindowsAppearanceApplyPayload payload{};
+            if (!read_all(pipe, &payload, sizeof(payload))) {
+                exit_code = kPipeFailureExitCode;
+                break;
+            }
+            const auto result = accent.apply_appearance(payload.mode, payload.accent_rgb);
+            if (!send_message(pipe, MessageType::WindowsAppearanceResult,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
+        case MessageType::RestoreWindowsAppearance: {
+            const auto result = accent.restore_appearance();
+            if (!send_message(pipe, MessageType::WindowsAppearanceResult,
+                    &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
         case MessageType::QueryTaskbarCapabilities: {
             const auto capabilities = taskbar_tint.capabilities();
             if (!send_message(pipe, MessageType::TaskbarCapabilities,
