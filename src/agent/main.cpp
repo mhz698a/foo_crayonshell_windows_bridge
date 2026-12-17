@@ -70,6 +70,29 @@ bool is_expected_pipe(std::wstring_view name) noexcept {
         && name.find_first_of(L"\r\n\t") == std::wstring_view::npos;
 }
 
+void report_appearance_restore_result(
+    const craybridge::windows::ipc::AccentResultPayload& result,
+    std::wstring_view operation) noexcept {
+    using namespace craybridge::windows;
+    const bool failed = result.result != ipc::AccentResultCode::Success;
+    const bool external_changes = (result.flags
+        & ipc::kAccentResultOwnershipConflict) != 0;
+    if (!failed && !external_changes) return;
+
+    const DWORD error = failed && result.win32_error == ERROR_SUCCESS
+        ? ERROR_GEN_FAILURE : result.win32_error;
+    event_log::report(
+        failed ? event_log::Level::Error : event_log::Level::Warning,
+        L"WindowsAppearance", operation,
+        error,
+        failed ? HRESULT_FROM_WIN32(error) : S_OK,
+        0,
+        failed
+            ? L"Appearance restoration did not complete. The durable recovery journal will be inspected before the helper accepts commands again."
+            : L"Windows values changed outside the active Bridge session were preserved instead of being overwritten.");
+}
+
+
 std::filesystem::path executable_directory() {
     std::array<wchar_t, 32768> path{};
     const DWORD length = ::GetModuleFileNameW(
@@ -422,7 +445,9 @@ int run_agent(
                     L"Wallpaper state could not be restored during orderly shutdown.");
             }
             taskbar_tint.stop();
-            (void)accent.restore();
+            const auto appearance_restore = accent.restore();
+            report_appearance_restore_result(
+                appearance_restore, L"restore-appearance-on-shutdown");
             if (!send_message(pipe, MessageType::Acknowledgement)) {
                 exit_code = kPipeFailureExitCode;
             }
@@ -443,7 +468,9 @@ int run_agent(
         (void)wallpaper.restore();
         // The Explorer TAP restores its XAML brushes when this channel closes.
         taskbar_tint.stop();
-        (void)accent.restore();
+        const auto appearance_restore = accent.restore();
+        report_appearance_restore_result(
+            appearance_restore, L"restore-appearance-after-ipc-loss");
     }
     ::CloseHandle(pipe);
     return exit_code;
