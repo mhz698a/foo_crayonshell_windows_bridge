@@ -35,3 +35,7 @@ The session coordinator retains error code, HTTP status, Win32 error and the nat
 ## Visual confirmation boundary
 
 Diagnostics expose requested values, registry readback, notification delivery and session ownership. They do not inspect Explorer's final taskbar pixels. The API continues to return `visualConfirmation: not-verified`; visual confirmation remains a manual Windows desktop check.
+
+## CI validation
+
+Workflow run **50165652988** completed with `success`. The Event Viewer resource, Win32/x64 foobar2000 components, Explorer TAP x64, Windows Agent x64, Win32/x64 test binaries, Win32/x64 native test suites, bridge package and checksum upload all completed successfully.
