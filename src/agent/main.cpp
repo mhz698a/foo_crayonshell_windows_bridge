@@ -260,6 +260,14 @@ int run_agent(
             break;
         }
 
+        case MessageType::DisableAccentStartTaskbar: {
+            const auto result = accent.disable_start_taskbar_accent();
+            if (!send_message(pipe, MessageType::AccentResult, &result, sizeof(result))) {
+                exit_code = kPipeFailureExitCode;
+            }
+            break;
+        }
+
         case MessageType::QueryAppearanceCapabilities: {
             const auto result = appearance.capabilities();
             if (!send_message(pipe, MessageType::AppearanceCapabilities,
