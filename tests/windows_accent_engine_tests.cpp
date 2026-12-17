@@ -709,6 +709,11 @@ bool run_windows_accent_engine_tests() {
             && (corrupt.capabilities().flags
                 & craybridge::windows::ipc::kAccentCapabilitySupported) == 0,
         "corrupt or unreadable journal must fail closed and disable Accent changes");
+    const auto corrupt_appearance_capabilities = corrupt.appearance_capabilities();
+    passed &= expect(
+        (corrupt_appearance_capabilities.flags
+            & craybridge::windows::ipc::kWindowsAppearanceCapabilityRecoveryReady) == 0,
+        "Appearance capabilities must not report recovery-ready while the durable journal is unreadable");
 
     FakeRegistry arm_registry;
     seed_registry(arm_registry);
