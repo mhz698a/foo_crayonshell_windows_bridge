@@ -7,7 +7,7 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 6;
+inline constexpr std::uint16_t kProtocolMinor = 7;
 inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
 inline constexpr std::uint32_t kVariablePayloadSize =
     (std::numeric_limits<std::uint32_t>::max)();
@@ -193,6 +193,52 @@ struct AccentApplyPayload {
     std::uint32_t rgb = 0;
 };
 
+enum class AccentDiagnosticStage : std::uint32_t {
+    Unknown = 0,
+    Preflight = 1,
+    CapabilityCheck = 2,
+    JournalLoad = 3,
+    JournalValidation = 4,
+    BaselineRead = 5,
+    OwnershipCheck = 6,
+    JournalSave = 7,
+    JournalExpectedSave = 8,
+    RegistryWrite = 9,
+    RegistryReadback = 10,
+    FinalReadback = 11,
+    NotificationQueue = 12,
+    EffectiveColorRead = 13,
+    Rollback = 14,
+    RestoreJournal = 15,
+    OperationCompleted = 16
+};
+
+enum class AccentDiagnosticStatus : std::uint32_t {
+    NotRun = 0,
+    Succeeded = 1,
+    Failed = 2,
+    Skipped = 3
+};
+
+inline constexpr std::uint32_t kAccentDiagnosticStepCapacity = 64;
+inline constexpr std::uint32_t kAccentDiagnosticNoTarget = 0xFFFFFFFFu;
+
+struct AccentDiagnosticStepPayload {
+    std::uint32_t stage = static_cast<std::uint32_t>(AccentDiagnosticStage::Unknown);
+    std::uint32_t target_index = kAccentDiagnosticNoTarget;
+    std::uint32_t status = static_cast<std::uint32_t>(AccentDiagnosticStatus::NotRun);
+    std::uint32_t win32_error = 0;
+    std::uint32_t elapsed_ms = 0;
+    std::uint32_t expected_exists = 0;
+    std::uint32_t expected_type = 0;
+    std::uint32_t expected_size = 0;
+    std::uint32_t expected_dword = 0;
+    std::uint32_t actual_exists = 0;
+    std::uint32_t actual_type = 0;
+    std::uint32_t actual_size = 0;
+    std::uint32_t actual_dword = 0;
+};
+
 struct AccentResultPayload {
     AccentResultCode result = AccentResultCode::Unsupported;
     std::uint32_t win32_error = 0;
@@ -201,6 +247,8 @@ struct AccentResultPayload {
     std::uint32_t effective_rgb = 0;
     std::uint32_t flags = 0;
     std::uint32_t notification_generation = 0;
+    std::uint32_t diagnostic_step_count = 0;
+    AccentDiagnosticStepPayload diagnostic_steps[kAccentDiagnosticStepCapacity]{};
 };
 
 struct AccentDiagnosticsPayload {
