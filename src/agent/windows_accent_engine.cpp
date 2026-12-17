@@ -531,16 +531,21 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    std::uint32_t restored_colorization_argb = 0;
-    for (const auto& entry : data.accent_entries) {
-        if (entry.key_path == kDwmKey && entry.value_name == L"ColorizationColor") {
-            restored_colorization_argb = read_dword(&entry.original, 0);
-            break;
+    if (changed) {
+        // Read the value that actually remains after ownership-aware restore.
+        // It may differ from the original snapshot when an external change was
+        // detected and deliberately preserved.
+        RegistryValue restored_colorization;
+        if (!registry_.read(
+                kDwmKey, L"ColorizationColor", restored_colorization, first_error)) {
+            error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+            return false;
         }
-    }
-    if (changed && !notifier_.notify(first_error, restored_colorization_argb)) {
-        error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
-        return false;
+        const auto restored_colorization_argb = read_dword(&restored_colorization, 0);
+        if (!notifier_.notify(first_error, restored_colorization_argb)) {
+            error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
+            return false;
+        }
     }
 
     if (!journal_.clear(error_code)) return false;
