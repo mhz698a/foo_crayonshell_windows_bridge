@@ -303,7 +303,11 @@ bool run_windows_accent_engine_tests() {
         }
         if (stage == craybridge::windows::ipc::AccentDiagnosticStage::FinalReadback
             && step.target_index == 7u && step.status == diagnostic_success
-            && step.actual_type == REG_BINARY && step.actual_size == 32u) {
+            && step.expected_type == REG_BINARY && step.actual_type == REG_BINARY
+            && step.expected_size == 32u && step.actual_size == 32u
+            && std::strcmp(step.expected_hex,
+                "123456FF123456FF123456FF123456FF123456FF123456FF123456FF123456FF") == 0
+            && std::strcmp(step.actual_hex, step.expected_hex) == 0) {
             traced_palette_final_readback = true;
         }
         if (stage == craybridge::windows::ipc::AccentDiagnosticStage::NotificationQueue
