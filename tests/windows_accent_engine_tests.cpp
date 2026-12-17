@@ -21,6 +21,8 @@ public:
     std::map<RegistryKey, RegistryValue> values;
     bool accessible = true;
     bool fail_next_write = false;
+    int write_calls = 0;
+    int fail_on_write_number = 0;
 
     bool can_access(std::wstring_view) noexcept override {
         return accessible;
@@ -49,7 +51,9 @@ public:
         const std::uint8_t* data,
         std::size_t size,
         DWORD& error_code) noexcept override {
-        if (fail_next_write) {
+        ++write_calls;
+        if (fail_next_write || (fail_on_write_number > 0
+                && write_calls == fail_on_write_number)) {
             fail_next_write = false;
             error_code = ERROR_ACCESS_DENIED;
             return false;
@@ -618,6 +622,35 @@ bool run_windows_accent_engine_tests() {
         equal_registry(write_failure_registry.values, write_failure_original)
             && !write_failure_journal.data.accent_active,
         "failed apply should roll back values and clear the journal");
+
+    // A later target write failure during Light must restore the previous
+    // Accent session to the original baseline without losing its journal.
+    FakeRegistry light_write_failure_registry;
+    seed_registry(light_write_failure_registry);
+    light_write_failure_registry.values[{personalize, L"ColorPrevalence"}] = dword(1);
+    const auto light_write_failure_original = light_write_failure_registry.values;
+    FakeNotifier light_write_failure_notifier;
+    FakeJournal light_write_failure_journal;
+    WindowsAccentEngine light_write_failure_engine(
+        light_write_failure_registry, light_write_failure_notifier,
+        light_write_failure_journal, {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(light_write_failure_engine.recover_pending(recovery_error),
+        "Light write-failure test journal should initialize");
+    const auto light_write_failure_setup =
+        light_write_failure_engine.apply({0x23, 0x45, 0x67});
+    passed &= expect(
+        light_write_failure_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "Light write-failure test should start with a custom Accent session");
+    light_write_failure_registry.fail_on_write_number =
+        light_write_failure_registry.write_calls + 4;
+    const auto light_write_failure =
+        light_write_failure_engine.disable_start_taskbar_accent();
+    passed &= expect(
+        light_write_failure.result == craybridge::windows::ipc::AccentResultCode::RegistryWriteFailed
+            && equal_registry(
+                light_write_failure_registry.values, light_write_failure_original)
+            && !light_write_failure_journal.data.accent_active,
+        "a later Accent write failure must roll back the partial blue update and preserve the original baseline");
 
     FakeRegistry mismatch_registry;
     seed_registry(mismatch_registry);
