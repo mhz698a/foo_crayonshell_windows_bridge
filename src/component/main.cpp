@@ -600,23 +600,23 @@ http::Response handle_request(
                 (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
             return {
                 ownership_conflict ? 409u : 503u,
-                std::string("{\\"success\\":false,\\"status\\":\\"")
+                std::string("{\"success\":false,\"status\":\"")
                     + (ownership_conflict ? "ownership-conflict" : accent_result_name(result.result))
-                    + "\\",\\"win32Error\\":" + std::to_string(result.win32_error)
-                    + ",\\"externalChangesPreserved\\":"
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"externalChangesPreserved\":"
                     + (ownership_conflict ? "true" : "false") + "}"
             };
         }
         return {
             200,
-            std::string("{\\"success\\":true,\\"status\\":\\"disabled-for-light"
-                "\\",\\"readbackVerified\\":")
+            std::string("{\"success\":true,\"status\":\"disabled-for-light"
+                "\",\"readbackVerified\":")
                 + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
-                + ",\\"notificationSent\\":"
+                + ",\"notificationSent\":"
                 + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
-                + ",\\"snapshotActive\\":"
+                + ",\"snapshotActive\":"
                 + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
-                + ",\\"win32Error\\":0}"
+                + ",\"win32Error\":0}"
         };
     }
 
