@@ -7,7 +7,7 @@ namespace craybridge::windows::ipc {
 
 inline constexpr std::uint32_t kMagic = 0x42575343; // "CSWB" in little endian.
 inline constexpr std::uint16_t kProtocolMajor = 1;
-inline constexpr std::uint16_t kProtocolMinor = 5;
+inline constexpr std::uint16_t kProtocolMinor = 6;
 inline constexpr std::uint32_t kMaximumPayloadBytes = 64u * 1024u;
 inline constexpr std::uint32_t kVariablePayloadSize =
     (std::numeric_limits<std::uint32_t>::max)();
@@ -44,7 +44,9 @@ enum class MessageType : std::uint16_t {
     ApplyAppearance = 28,
     RestoreAppearance = 29,
     AppearanceResult = 30,
-    DisableAccentStartTaskbar = 31
+    DisableAccentStartTaskbar = 31,
+    QueryAccentDiagnostics = 32,
+    AccentDiagnostics = 33
 };
 
 enum class AccentResultCode : std::uint32_t {
@@ -198,6 +200,23 @@ struct AccentResultPayload {
     std::uint32_t applied_rgb = 0;
     std::uint32_t effective_rgb = 0;
     std::uint32_t flags = 0;
+    std::uint32_t notification_generation = 0;
+};
+
+struct AccentDiagnosticsPayload {
+    std::uint32_t worker_running = 0;
+    std::uint32_t notification_pending = 0;
+    std::uint32_t latest_generation = 0;
+    std::uint32_t completed_generation = 0;
+    std::uint32_t requested_rgb = 0;
+    std::uint32_t completed_rgb = 0;
+    std::uint32_t requested_rgb_valid = 0;
+    std::uint32_t completed_rgb_valid = 0;
+    std::uint32_t settings_notification_result = 0;
+    std::uint32_t theme_notification_result = 0;
+    std::uint32_t start_menu_host_refresh_attempted = 0;
+    std::uint32_t start_menu_host_refresh_found = 0;
+    std::uint32_t last_win32_error = 0;
 };
 
 struct TaskbarCapabilitiesPayload {
@@ -278,7 +297,8 @@ struct AppearanceStatusPayload {
 static_assert(sizeof(FrameHeader) == 16);
 static_assert(sizeof(AccentCapabilitiesPayload) == 20);
 static_assert(sizeof(AccentApplyPayload) == 4);
-static_assert(sizeof(AccentResultPayload) == 24);
+static_assert(sizeof(AccentResultPayload) == 28);
+static_assert(sizeof(AccentDiagnosticsPayload) == 52);
 static_assert(sizeof(TaskbarCapabilitiesPayload) == 20);
 static_assert(sizeof(TaskbarApplyPayload) == 8);
 static_assert(sizeof(TaskbarStatusPayload) == 28);
@@ -300,6 +320,7 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
     case MessageType::Shutdown:
     case MessageType::Acknowledgement:
     case MessageType::QueryAccentCapabilities:
+    case MessageType::QueryAccentDiagnostics:
     case MessageType::RestoreAccent:
     case MessageType::QueryTaskbarCapabilities:
     case MessageType::RestoreTaskbarTint:
@@ -313,6 +334,8 @@ inline constexpr std::uint32_t expected_payload_size(MessageType type) noexcept 
         return 0;
     case MessageType::AccentCapabilities:
         return sizeof(AccentCapabilitiesPayload);
+    case MessageType::AccentDiagnostics:
+        return sizeof(AccentDiagnosticsPayload);
     case MessageType::ApplyAccent:
     case MessageType::DisableAccentStartTaskbar:
         return sizeof(AccentApplyPayload);

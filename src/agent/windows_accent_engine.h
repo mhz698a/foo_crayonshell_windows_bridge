@@ -84,7 +84,10 @@ private:
 class IWindowsSettingsNotifier {
 public:
     virtual ~IWindowsSettingsNotifier() = default;
-    virtual bool notify(std::optional<std::uint32_t> requested_rgb, DWORD& error_code) noexcept = 0;
+    virtual bool notify(
+        std::optional<std::uint32_t> requested_rgb,
+        DWORD& error_code,
+        std::uint32_t* notification_generation) noexcept = 0;
     virtual bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept = 0;
 };
 
@@ -127,16 +130,28 @@ public:
 
     bool notify(
         std::optional<std::uint32_t> requested_rgb,
-        DWORD& error_code) noexcept override;
+        DWORD& error_code,
+        std::uint32_t* notification_generation) noexcept override;
+    [[nodiscard]] ipc::AccentDiagnosticsPayload get_diagnostics() const noexcept;
     bool read_effective_color(std::uint32_t& rgb, DWORD& error_code) noexcept override;
 
 private:
     void notification_worker_loop() noexcept;
 
-    std::mutex notification_mutex_;
+    mutable std::mutex notification_mutex_;
     std::condition_variable notification_condition_;
     std::thread notification_worker_;
-    std::uint64_t notification_generation_ = 0;
+    std::uint32_t notification_generation_ = 0;
+    std::uint32_t completed_generation_ = 0;
+    std::uint32_t latest_rgb_ = 0;
+    std::uint32_t completed_rgb_ = 0;
+    std::uint32_t settings_notification_result_ = 0;
+    std::uint32_t theme_notification_result_ = 0;
+    std::uint32_t start_menu_host_refresh_attempted_ = 0;
+    std::uint32_t start_menu_host_refresh_found_ = 0;
+    DWORD last_notification_error_ = ERROR_SUCCESS;
+    bool latest_rgb_valid_ = false;
+    bool completed_rgb_valid_ = false;
     std::optional<std::uint32_t> pending_rgb_;
     DWORD worker_start_error_ = ERROR_SUCCESS;
     bool notification_pending_ = false;
@@ -175,6 +190,7 @@ private:
     IRecoveryJournalStore& journal_;
     WindowsVersionInfo version_;
     bool recovery_ready_ = false;
+    std::uint32_t last_notification_generation_ = 0;
 };
 
 } // namespace craybridge::windows

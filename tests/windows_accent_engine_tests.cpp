@@ -139,12 +139,15 @@ public:
     bool succeeds = true;
     bool effective_query_succeeds = true;
     std::uint32_t effective_rgb = 0;
+    std::uint32_t next_notification_generation = 1;
     std::optional<std::uint32_t> last_requested_rgb;
     bool notify(
         std::optional<std::uint32_t> requested_rgb,
-        DWORD& error_code) noexcept override {
+        DWORD& error_code,
+        std::uint32_t* notification_generation) noexcept override {
         ++calls;
         last_requested_rgb = requested_rgb;
+        if (notification_generation) *notification_generation = next_notification_generation++;
         error_code = succeeds ? ERROR_SUCCESS : ERROR_TIMEOUT;
         return succeeds;
     }
@@ -268,6 +271,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
+    passed &= expect(
+        applied.notification_generation == 1,
+        "apply should expose the native notification generation for diagnostics");
     passed &= expect(
         notifier.last_requested_rgb.has_value()
             && *notifier.last_requested_rgb == 0x123456u,

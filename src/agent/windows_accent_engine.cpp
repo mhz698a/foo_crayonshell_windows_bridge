@@ -183,12 +183,13 @@ bool send_settings_notification(
     return true;
 }
 
-void restart_start_menu_host() noexcept {
+bool restart_start_menu_host() noexcept {
+    bool restarted = false;
     DWORD current_session = 0;
     (void)::ProcessIdToSessionId(::GetCurrentProcessId(), &current_session);
 
     HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return;
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
 
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
@@ -208,11 +209,12 @@ void restart_start_menu_host() noexcept {
             if (!process) continue;
             // Windows launches this host again on demand. Explorer itself is
             // deliberately left running.
-            (void)::TerminateProcess(process, ERROR_SUCCESS);
+            if (::TerminateProcess(process, ERROR_SUCCESS)) restarted = true;
             ::CloseHandle(process);
         } while (::Process32NextW(snapshot, &entry));
     }
     ::CloseHandle(snapshot);
+    return restarted;
 }
 
 } // namespace
@@ -380,7 +382,8 @@ WindowsSettingsNotifier::~WindowsSettingsNotifier() {
 
 bool WindowsSettingsNotifier::notify(
     std::optional<std::uint32_t> requested_rgb,
-    DWORD& error_code) noexcept {
+    DWORD& error_code,
+    std::uint32_t* notification_generation) noexcept {
     {
         std::lock_guard<std::mutex> lock(notification_mutex_);
         if (!notification_worker_.joinable() || stopping_) {
@@ -394,7 +397,16 @@ bool WindowsSettingsNotifier::notify(
         // registry values rather than replaying intermediate colors.
         pending_rgb_ = requested_rgb;
         ++notification_generation_;
+        if (notification_generation_ == 0) ++notification_generation_;
+        latest_rgb_ = requested_rgb.value_or(0);
+        latest_rgb_valid_ = requested_rgb.has_value();
+        settings_notification_result_ = 0;
+        theme_notification_result_ = 0;
+        start_menu_host_refresh_attempted_ = 0;
+        start_menu_host_refresh_found_ = 0;
+        last_notification_error_ = ERROR_SUCCESS;
         notification_pending_ = true;
+        if (notification_generation) *notification_generation = notification_generation_;
     }
     notification_condition_.notify_one();
     error_code = ERROR_SUCCESS;
@@ -444,14 +456,18 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
                 notification_pending_ || notification_generation_ != batch_generation;
         }
 
+        bool host_refresh_attempted = false;
+        bool host_refresh_found = false;
         if (settings_dispatched && theme_queued && !superseded_by_newer_request) {
             // StartMenuExperienceHost caches AccentPalette separately from
             // registry values. Refresh it off the IPC thread, never Explorer.
-            restart_start_menu_host();
+            host_refresh_attempted = true;
+            host_refresh_found = restart_start_menu_host();
         }
 
-        if (!settings_dispatched || !theme_queued) {
-            const DWORD error = !settings_dispatched ? settings_error : theme_error;
+        const DWORD dispatch_error = !settings_dispatched ? settings_error
+            : !theme_queued ? theme_error : ERROR_SUCCESS;
+        if (dispatch_error != ERROR_SUCCESS) {
             std::array<wchar_t, 160> details{};
             if (requested_rgb.has_value()) {
                 _snwprintf_s(details.data(), details.size(), _TRUNCATE,
@@ -464,12 +480,39 @@ void WindowsSettingsNotifier::notification_worker_loop() noexcept {
             event_log::report(
                 event_log::Level::Warning,
                 L"WindowsAgent", L"queue-accent-shell-refresh",
-                error, HRESULT_FROM_WIN32(error), 0, details.data());
+                dispatch_error, HRESULT_FROM_WIN32(dispatch_error), 0, details.data());
         }
 
         lock.lock();
+        completed_generation_ = batch_generation;
+        completed_rgb_ = requested_rgb.value_or(0);
+        completed_rgb_valid_ = requested_rgb.has_value();
+        settings_notification_result_ = settings_dispatched ? 1u : 2u;
+        theme_notification_result_ = theme_queued ? 1u : 2u;
+        start_menu_host_refresh_attempted_ = host_refresh_attempted ? 1u : 0u;
+        start_menu_host_refresh_found_ = host_refresh_found ? 1u : 0u;
+        last_notification_error_ = dispatch_error;
         if (stopping_ && !notification_pending_) return;
     }
+}
+
+ipc::AccentDiagnosticsPayload WindowsSettingsNotifier::get_diagnostics() const noexcept {
+    std::lock_guard<std::mutex> lock(notification_mutex_);
+    ipc::AccentDiagnosticsPayload result{};
+    result.worker_running = notification_worker_.joinable() && !stopping_ ? 1u : 0u;
+    result.notification_pending = notification_pending_ ? 1u : 0u;
+    result.latest_generation = notification_generation_;
+    result.completed_generation = completed_generation_;
+    result.requested_rgb = latest_rgb_;
+    result.completed_rgb = completed_rgb_;
+    result.requested_rgb_valid = latest_rgb_valid_ ? 1u : 0u;
+    result.completed_rgb_valid = completed_rgb_valid_ ? 1u : 0u;
+    result.settings_notification_result = settings_notification_result_;
+    result.theme_notification_result = theme_notification_result_;
+    result.start_menu_host_refresh_attempted = start_menu_host_refresh_attempted_;
+    result.start_menu_host_refresh_found = start_menu_host_refresh_found_;
+    result.last_win32_error = last_notification_error_;
+    return result;
 }
 
 bool WindowsSettingsNotifier::read_effective_color(
@@ -642,7 +685,7 @@ bool WindowsAccentEngine::restore_journal(
         return false;
     }
 
-    if (changed && !notifier_.notify(std::nullopt, first_error)) {
+    if (changed && !notifier_.notify(std::nullopt, first_error, &last_notification_generation_)) {
         error_code = first_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : first_error;
         return false;
     }
@@ -990,10 +1033,11 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(
         }
         result.flags |= ipc::kAccentResultReadbackVerified;
 
-        if (!notifier_.notify(result.applied_rgb, error)) {
+        if (!notifier_.notify(result.applied_rgb, error, &result.notification_generation)) {
             rollback(ipc::AccentResultCode::NotificationFailed, error);
             return result;
         }
+        last_notification_generation_ = result.notification_generation;
         result.flags |= ipc::kAccentResultNotificationQueued;
 
         // DwmGetColorizationColor reports the DWM glass-composition color.
@@ -1054,8 +1098,9 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
 
     result.result = ipc::AccentResultCode::Success;
     result.win32_error = ERROR_SUCCESS;
+    result.notification_generation = last_notification_generation_;
     if (had_active_journal && changed) {
-        result.flags |= ipc::kAccentResultNotificationSent;
+        result.flags |= ipc::kAccentResultNotificationQueued;
     }
     if (ownership_conflict) {
         result.flags |= ipc::kAccentResultOwnershipConflict;
