@@ -60,6 +60,7 @@ bool run_agent_ipc_tests() {
         craybridge::windows::ipc::AccentResultPayload suspended{};
         if (!agent.disable_accent_start_taskbar(suspended, error)
             || suspended.result != craybridge::windows::ipc::AccentResultCode::Success
+            || suspended.applied_rgb != 0x0078D7u
             || (suspended.flags
                 & craybridge::windows::ipc::kAccentResultReadbackVerified) == 0
             || (suspended.flags
@@ -70,7 +71,7 @@ bool run_agent_ipc_tests() {
         }
         if (passed && !agent.restore_accent(restore, error)) {
             std::cerr << "Start/taskbar Accent suspension restore IPC failed with Win32 error "
-                      << error << ".\\n";
+                      << error << ".\n";
             passed = false;
         }
     }
