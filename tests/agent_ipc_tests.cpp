@@ -54,6 +54,27 @@ bool run_agent_ipc_tests() {
         passed = false;
     }
 
+    if (passed
+        && (capabilities.flags
+            & craybridge::windows::ipc::kAccentCapabilitySupported) != 0) {
+        craybridge::windows::ipc::AccentResultPayload suspended{};
+        if (!agent.disable_accent_start_taskbar(suspended, error)
+            || suspended.result != craybridge::windows::ipc::AccentResultCode::Success
+            || (suspended.flags
+                & craybridge::windows::ipc::kAccentResultReadbackVerified) == 0
+            || (suspended.flags
+                & craybridge::windows::ipc::kAccentResultNotificationSent) == 0) {
+            std::cerr << "Start/taskbar Accent suspension IPC failed with Win32 error "
+                      << error << ".\\n";
+            passed = false;
+        }
+        if (passed && !agent.restore_accent(restore, error)) {
+            std::cerr << "Start/taskbar Accent suspension restore IPC failed with Win32 error "
+                      << error << ".\\n";
+            passed = false;
+        }
+    }
+
     craybridge::windows::ipc::AppearanceCapabilitiesPayload appearance_capabilities{};
     if (passed && !agent.query_appearance_capabilities(appearance_capabilities, error)) {
         std::cerr << "Appearance capabilities IPC failed with Win32 error "
