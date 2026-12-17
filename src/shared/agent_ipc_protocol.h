@@ -237,6 +237,8 @@ struct AccentDiagnosticStepPayload {
     std::uint32_t actual_type = 0;
     std::uint32_t actual_size = 0;
     std::uint32_t actual_dword = 0;
+    char expected_hex[65]{};
+    char actual_hex[65]{};
 };
 
 struct AccentResultPayload {
