@@ -65,7 +65,7 @@ bool run_agent_ipc_tests() {
             || (suspended.flags
                 & craybridge::windows::ipc::kAccentResultNotificationSent) == 0) {
             std::cerr << "Start/taskbar Accent suspension IPC failed with Win32 error "
-                      << error << ".\\n";
+                      << error << ".\n";
             passed = false;
         }
         if (passed && !agent.restore_accent(restore, error)) {
