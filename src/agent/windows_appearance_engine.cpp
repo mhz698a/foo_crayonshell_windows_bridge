@@ -699,19 +699,28 @@ bool WindowsAppearanceJournalStore::clear(DWORD& error_code) noexcept {
 }
 
 bool WindowsAppearanceNotifier::notify(DWORD& error_code) noexcept {
-    ::SetLastError(ERROR_SUCCESS);
-    if (!::SendNotifyMessageW(
-            HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"))) {
-        error_code = ::GetLastError();
-        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
-        return false;
-    }
+    constexpr UINT kNotificationTimeoutMs = 2000;
+    const auto broadcast = [](UINT message, LPARAM payload, DWORD& failure) noexcept {
+        DWORD_PTR ignored_result = 0;
+        ::SetLastError(ERROR_SUCCESS);
+        if (!::SendMessageTimeoutW(
+                HWND_BROADCAST, message, 0, payload,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                kNotificationTimeoutMs, &ignored_result)) {
+            failure = ::GetLastError();
+            if (failure == ERROR_SUCCESS) failure = ERROR_TIMEOUT;
+            return false;
+        }
+        return true;
+    };
 
-    ::SetLastError(ERROR_SUCCESS);
-    if (!::SendNotifyMessageW(HWND_BROADCAST, WM_THEMECHANGED, 0, 0)) {
-        error_code = ::GetLastError();
-        if (error_code == ERROR_SUCCESS) error_code = ERROR_GEN_FAILURE;
+    // Appearance transitions must be processed before Accent is applied.
+    // A bounded synchronous broadcast prevents the next Bridge request from
+    // overtaking an asynchronously queued Light/Dark notification.
+    if (!broadcast(
+            WM_SETTINGCHANGE,
+            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), error_code)
+        || !broadcast(WM_THEMECHANGED, 0, error_code)) {
         return false;
     }
     error_code = ERROR_SUCCESS;
