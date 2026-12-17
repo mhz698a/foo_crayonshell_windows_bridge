@@ -40,7 +40,10 @@ struct ValueSpec {
 // excluded: they control the separate title-bar/window-border preference.
 constexpr std::size_t kLegacyAccentTargetCount = 6;
 constexpr std::size_t kPreviousAccentTargetCount = 7;
-constexpr std::array<ValueSpec, 8> kAccentTargets{{
+constexpr std::size_t kLegacyAccentTargetCount = 6;
+constexpr std::size_t kPreviousAccentTargetCount = 7;
+constexpr std::size_t kAccentOnlyTargetCount = 8;
+constexpr std::array<ValueSpec, 10> kAccentTargets{{
     {kDwmKey, L"AccentColor"},
     {kDwmKey, L"ColorizationColor"},
     {kDwmKey, L"ColorizationAfterglow"},
@@ -48,7 +51,9 @@ constexpr std::array<ValueSpec, 8> kAccentTargets{{
     {kExplorerAccentKey, L"StartColorMenu"},
     {kDesktopKey, L"AutoColorization"},
     {kPersonalizeKey, L"ColorPrevalence"},
-    {kExplorerAccentKey, L"AccentPalette"}
+    {kExplorerAccentKey, L"AccentPalette"},
+    {kPersonalizeKey, L"AppsUseLightTheme"},
+    {kPersonalizeKey, L"SystemUsesLightTheme"}
 }};
 
 std::uint32_t read_dword(const RegistryValue* value, std::uint32_t fallback) noexcept {
@@ -394,6 +399,7 @@ bool WindowsAccentEngine::validate_journal(
     if (!data.accent_active
         || (entry_count != kLegacyAccentTargetCount
             && entry_count != kPreviousAccentTargetCount
+            && entry_count != kAccentOnlyTargetCount
             && entry_count != kAccentTargets.size())) {
         return false;
     }
@@ -566,12 +572,24 @@ ipc::AccentCapabilitiesPayload WindowsAccentEngine::capabilities() noexcept {
 }
 
 ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
+    return apply(color, ipc::WindowsAppearanceMode::DarkAccentVisible);
+}
+
+ipc::AccentResultPayload WindowsAccentEngine::apply(
+    RgbColor color, ipc::WindowsAppearanceMode mode) noexcept {
     ipc::AccentResultPayload result{};
     result.windows_build = version_.build;
     result.applied_rgb =
         (static_cast<std::uint32_t>(color.red) << 16)
         | (static_cast<std::uint32_t>(color.green) << 8)
         | static_cast<std::uint32_t>(color.blue);
+
+    if (mode != ipc::WindowsAppearanceMode::DarkAccentVisible
+        && mode != ipc::WindowsAppearanceMode::LightTaskbarNeutral) {
+        result.result = ipc::AccentResultCode::Unsupported;
+        result.win32_error = ERROR_INVALID_PARAMETER;
+        return result;
+    }
 
     if (!recovery_ready_) {
         result.result = ipc::AccentResultCode::RestoreFailed;
@@ -673,7 +691,10 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
         const auto afterglow_alpha = static_cast<std::uint8_t>(
             read_dword(afterglow, 0xC4000000u) >> 24);
 
-        const std::array<RecoveryJournalEntry, 8> targets{{
+        const std::uint32_t light_mode =
+            mode == ipc::WindowsAppearanceMode::LightTaskbarNeutral ? 1u : 0u;
+        const std::uint32_t show_taskbar_accent = light_mode == 0u ? 1u : 0u;
+        const std::array<RecoveryJournalEntry, 10> targets{{
             {kDwmKey, L"AccentColor", {},
                 make_dword_value(to_abgr(color))},
             {kDwmKey, L"ColorizationColor", {},
@@ -686,13 +707,21 @@ ipc::AccentResultPayload WindowsAccentEngine::apply(RgbColor color) noexcept {
                 make_dword_value(to_abgr(color))},
             {kDesktopKey, L"AutoColorization", {},
                 make_dword_value(0)},
-            // Windows 11 "Show accent color on Start and taskbar".
-            // Do not change DWM\\ColorPrevalence (title bars/window borders).
+            // Personalize\\ColorPrevalence controls the Start/taskbar Accent checkbox.
+            // DWM\\ColorPrevalence is deliberately not included: it controls
+            // the separate title-bar/window-border preference.
             {kPersonalizeKey, L"ColorPrevalence", {},
-                make_dword_value(1)},
+                make_dword_value(show_taskbar_accent)},
             // Start surfaces consume this independent eight-entry RGBA palette.
             {kExplorerAccentKey, L"AccentPalette", {},
-                make_accent_palette(color)}
+                make_accent_palette(color)},
+            // Keep the user's selected Accent while selecting the system-wide
+            // app appearance. In light mode the taskbar stays neutral because
+            // Personalize\\ColorPrevalence is zero.
+            {kPersonalizeKey, L"AppsUseLightTheme", {},
+                make_dword_value(light_mode)},
+            {kPersonalizeKey, L"SystemUsesLightTheme", {},
+                make_dword_value(light_mode)}
         }};
 
         for (const auto& target : targets) {
@@ -821,6 +850,178 @@ ipc::AccentResultPayload WindowsAccentEngine::restore() noexcept {
     }
     recovery_ready_ = true;
     return result;
+}
+
+ipc::WindowsAppearanceCapabilitiesPayload WindowsAccentEngine::appearance_capabilities() noexcept {
+    ipc::WindowsAppearanceCapabilitiesPayload output{};
+    output.windows_major = version_.major;
+    output.windows_minor = version_.minor;
+    output.windows_build = version_.build;
+
+    const auto accent = capabilities();
+    if ((accent.flags & ipc::kAccentCapabilityNativeX64) != 0) {
+        output.flags |= ipc::kWindowsAppearanceCapabilityNativeX64;
+    }
+    if ((accent.flags & ipc::kAccentCapabilityRegistryAccess) != 0) {
+        output.flags |= ipc::kWindowsAppearanceCapabilityRegistryAccess;
+    }
+    if ((accent.flags & ipc::kAccentCapabilityRecoveryReady) != 0) {
+        output.flags |= ipc::kWindowsAppearanceCapabilityRecoveryReady;
+    }
+    if ((accent.flags & ipc::kAccentCapabilityPaletteAvailable) != 0) {
+        output.flags |= ipc::kWindowsAppearanceCapabilityAccentValuesAvailable;
+    }
+
+    const auto read_dword_value = [this](std::wstring_view name) noexcept {
+        RegistryValue value;
+        DWORD error = ERROR_SUCCESS;
+        if (!registry_.read(kPersonalizeKey, name, value, error)
+            || !value.exists || value.type != REG_DWORD
+            || value.data.size() != sizeof(std::uint32_t)) return false;
+        return true;
+    };
+    if (read_dword_value(L"AppsUseLightTheme")
+        && read_dword_value(L"SystemUsesLightTheme")) {
+        output.flags |= ipc::kWindowsAppearanceCapabilityThemeValuesAvailable;
+    }
+
+    const bool windows_11 = version_.major == 10 && version_.build >= 22000;
+    const bool workstation = version_.product_type == VER_NT_WORKSTATION;
+    const bool native_x64 = version_.native_architecture == PROCESSOR_ARCHITECTURE_AMD64;
+    const bool registry_ready =
+        (accent.flags & ipc::kAccentCapabilityRegistryAccess) != 0;
+    if (recovery_ready_ && windows_11 && workstation && native_x64
+        && registry_ready
+        && (output.flags & ipc::kWindowsAppearanceCapabilityThemeValuesAvailable) != 0) {
+        output.flags |= ipc::kWindowsAppearanceCapabilitySupported;
+        output.provider = ipc::kWindowsAppearanceProviderWindows11RegistryV1;
+    }
+    return output;
+}
+
+ipc::WindowsAppearanceStatusPayload WindowsAccentEngine::appearance_status() noexcept {
+    ipc::WindowsAppearanceStatusPayload output{};
+    const auto read_dword_value = [this](
+        std::wstring_view key, std::wstring_view name,
+        std::uint32_t& result) noexcept {
+        RegistryValue value;
+        DWORD error = ERROR_SUCCESS;
+        if (!registry_.read(key, name, value, error)
+            || !value.exists || value.type != REG_DWORD
+            || value.data.size() != sizeof(std::uint32_t)) return false;
+        result = read_dword(&value, 0);
+        return true;
+    };
+
+    if (read_dword_value(kPersonalizeKey, L"AppsUseLightTheme",
+            output.apps_use_light_theme)) {
+        output.flags |= ipc::kWindowsAppearanceStatusAppsLightKnown;
+    }
+    if (read_dword_value(kPersonalizeKey, L"SystemUsesLightTheme",
+            output.system_uses_light_theme)) {
+        output.flags |= ipc::kWindowsAppearanceStatusSystemLightKnown;
+    }
+    if (read_dword_value(kPersonalizeKey, L"ColorPrevalence",
+            output.taskbar_accent_visible)) {
+        output.flags |= ipc::kWindowsAppearanceStatusTaskbarAccentKnown;
+    }
+
+    std::uint32_t accent_abgr = 0;
+    if (read_dword_value(kDwmKey, L"AccentColor", accent_abgr)) {
+        output.accent_rgb = (accent_abgr & 0xffu)
+            | (accent_abgr & 0xff00u)
+            | ((accent_abgr >> 16) & 0xffu) << 16;
+        output.flags |= ipc::kWindowsAppearanceStatusAccentColorKnown;
+    }
+    return output;
+}
+
+ipc::WindowsAppearanceResultPayload WindowsAccentEngine::apply_appearance(
+    ipc::WindowsAppearanceMode mode, std::uint32_t accent_rgb) noexcept {
+    ipc::WindowsAppearanceResultPayload output{};
+    output.requested_mode = mode;
+    output.requested_rgb = accent_rgb & 0x00ffffffu;
+
+    if ((accent_rgb & 0xff000000u) != 0
+        || (mode != ipc::WindowsAppearanceMode::DarkAccentVisible
+            && mode != ipc::WindowsAppearanceMode::LightTaskbarNeutral)) {
+        output.result = ipc::WindowsAppearanceResultCode::Unsupported;
+        output.win32_error = ERROR_INVALID_PARAMETER;
+        return output;
+    }
+
+    const RgbColor color{
+        static_cast<std::uint8_t>((accent_rgb >> 16) & 0xffu),
+        static_cast<std::uint8_t>((accent_rgb >> 8) & 0xffu),
+        static_cast<std::uint8_t>(accent_rgb & 0xffu)
+    };
+    const auto applied = apply(color, mode);
+    switch (applied.result) {
+    case ipc::AccentResultCode::Success:
+        output.result = ipc::WindowsAppearanceResultCode::Success;
+        break;
+    case ipc::AccentResultCode::Unsupported:
+        output.result = ipc::WindowsAppearanceResultCode::Unsupported;
+        break;
+    case ipc::AccentResultCode::RegistryReadFailed:
+        output.result = ipc::WindowsAppearanceResultCode::RegistryReadFailed;
+        break;
+    case ipc::AccentResultCode::RegistryWriteFailed:
+        output.result = ipc::WindowsAppearanceResultCode::RegistryWriteFailed;
+        break;
+    case ipc::AccentResultCode::ReadbackMismatch:
+        output.result = ipc::WindowsAppearanceResultCode::ReadbackMismatch;
+        break;
+    case ipc::AccentResultCode::NotificationFailed:
+        output.result = ipc::WindowsAppearanceResultCode::NotificationFailed;
+        break;
+    default:
+        output.result = ipc::WindowsAppearanceResultCode::RestoreFailed;
+        break;
+    }
+    output.win32_error = applied.win32_error;
+    if ((applied.flags & ipc::kAccentResultReadbackVerified) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultReadbackVerified;
+    }
+    if ((applied.flags & ipc::kAccentResultNotificationSent) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultNotificationSent;
+    }
+    if ((applied.flags & ipc::kAccentResultSnapshotActive) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultSnapshotActive;
+    }
+    if ((applied.flags & ipc::kAccentResultOwnershipConflict) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultOwnershipConflict;
+    }
+    const auto observed = appearance_status();
+    output.apps_use_light_theme = observed.apps_use_light_theme;
+    output.system_uses_light_theme = observed.system_uses_light_theme;
+    output.taskbar_accent_visible = observed.taskbar_accent_visible;
+    if (mode == ipc::WindowsAppearanceMode::LightTaskbarNeutral
+        && (observed.flags & ipc::kWindowsAppearanceStatusTaskbarAccentKnown) != 0
+        && observed.taskbar_accent_visible == 0) {
+        output.flags |= ipc::kWindowsAppearanceResultTaskbarAccentSuppressed;
+    }
+    return output;
+}
+
+ipc::WindowsAppearanceResultPayload WindowsAccentEngine::restore_appearance() noexcept {
+    ipc::WindowsAppearanceResultPayload output{};
+    const auto restored = restore();
+    output.result = restored.result == ipc::AccentResultCode::Success
+        ? ipc::WindowsAppearanceResultCode::Success
+        : ipc::WindowsAppearanceResultCode::RestoreFailed;
+    output.win32_error = restored.win32_error;
+    if ((restored.flags & ipc::kAccentResultNotificationSent) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultNotificationSent;
+    }
+    if ((restored.flags & ipc::kAccentResultOwnershipConflict) != 0) {
+        output.flags |= ipc::kWindowsAppearanceResultOwnershipConflict;
+    }
+    const auto observed = appearance_status();
+    output.apps_use_light_theme = observed.apps_use_light_theme;
+    output.system_uses_light_theme = observed.system_uses_light_theme;
+    output.taskbar_accent_visible = observed.taskbar_accent_visible;
+    return output;
 }
 
 } // namespace craybridge::windows
