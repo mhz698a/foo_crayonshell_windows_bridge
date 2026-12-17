@@ -179,7 +179,10 @@ public:
 
 private:
     [[nodiscard]] bool restore_journal(
-        DWORD& error_code, bool& ownership_conflict, bool& changed) noexcept;
+        DWORD& error_code,
+        bool& ownership_conflict,
+        bool& changed,
+        ipc::AccentResultPayload* diagnostics = nullptr) noexcept;
     [[nodiscard]] bool validate_journal(
         const RecoveryJournalData& data) const noexcept;
     [[nodiscard]] ipc::AccentResultPayload apply(
