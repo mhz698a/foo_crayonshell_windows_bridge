@@ -263,16 +263,36 @@ bool run_windows_accent_engine_tests() {
                 & craybridge::windows::ipc::kWindowsAppearanceCapabilityThemeValuesAvailable) != 0,
         "appearance capabilities should require readable Windows mode values and recovery readiness");
 
-    const auto applied = engine.apply({0x12, 0x34, 0x56});
+    const auto applied = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00123456u);
     passed &= expect(
-        applied.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "apply should commit a recovery journal before writing registry values");
+        applied.result == ipc::WindowsAppearanceResultCode::Success
+            && applied.requested_mode == ipc::WindowsAppearanceMode::DarkAccentVisible
+            && applied.requested_rgb == 0x00123456u,
+        "explicit dark appearance should apply through the typed Windows Appearance contract");
     passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 10,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
-        applied.effective_rgb == 0x123456
-            && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
-        "apply should return the DWM-reported effective RGB color");
+        (applied.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && (applied.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0
+            && (applied.flags & ipc::kWindowsAppearanceResultSnapshotActive) != 0,
+        "dark appearance should report registry verification, notification and active recovery snapshot separately");
+    passed &= expect(
+        applied.apps_use_light_theme == 0
+            && applied.system_uses_light_theme == 0
+            && applied.taskbar_accent_visible == 1,
+        "dark appearance result should report dark app/system modes and visible taskbar Accent");
+    const auto dark_status = engine.appearance_status();
+    passed &= expect(
+        (dark_status.flags & ipc::kWindowsAppearanceStatusAppsLightKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusSystemLightKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusTaskbarAccentKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusAccentColorKnown) != 0
+            && dark_status.apps_use_light_theme == 0
+            && dark_status.system_uses_light_theme == 0
+            && dark_status.taskbar_accent_visible == 1
+            && dark_status.accent_rgb == 0x123456u,
+        "appearance status should expose the exact dark mode, visible Accent and selected RGB");
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFF563412u,
         "DWM AccentColor should use the Windows ABGR DWORD representation");
@@ -399,10 +419,15 @@ bool run_windows_accent_engine_tests() {
 
     // A second transition back to dark mode must still keep the first baseline.
     notifier.effective_rgb = 0xA1B2C3;
-    const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
+    const auto changed_again = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00A1B2C3u);
     passed &= expect(
-        changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "subsequent color updates should reuse the durable original baseline");
+        changed_again.result == ipc::WindowsAppearanceResultCode::Success
+            && (changed_again.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && changed_again.apps_use_light_theme == 0
+            && changed_again.system_uses_light_theme == 0
+            && changed_again.taskbar_accent_visible == 1,
+        "returning from light to explicit dark mode should re-enable taskbar Accent and reuse the original baseline");
 
     const auto restored = engine.restore_appearance();
     passed &= expect(
