@@ -233,7 +233,11 @@ std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) 
             output += "null";
         } else {
             output += "\"";
-            output += accent_diagnostic_target_name(step.target_index);
+            const char* target_path = accent_diagnostic_target_name(step.target_index);
+            for (const char* character = target_path; *character != '\0'; ++character) {
+                if (*character == '\\') output += "\\\\";
+                else output.push_back(*character);
+            }
             output += "\"";
         }
         output += ",\"targetIndex\":";
