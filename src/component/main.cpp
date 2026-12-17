@@ -207,10 +207,10 @@ std::string accent_diagnostic_value_json(
     std::uint32_t type,
     std::uint32_t size,
     std::uint32_t dword) {
-    return std::string("{\\"exists\\":") + (exists ? "true" : "false")
-        + ",\\"type\\":" + std::to_string(type)
-        + ",\\"size\\":" + std::to_string(size)
-        + ",\\"dword\\":"
+    return std::string("{\"exists\":") + (exists ? "true" : "false")
+        + ",\"type\":" + std::to_string(type)
+        + ",\"size\":" + std::to_string(size)
+        + ",\"dword\":"
         + ((exists && type == REG_DWORD && size == sizeof(std::uint32_t))
             ? std::to_string(dword) : "null") + "}";
 }
@@ -218,33 +218,32 @@ std::string accent_diagnostic_value_json(
 std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) {
     const auto step_count = (std::min)(
         result.diagnostic_step_count, ipc::kAccentDiagnosticStepCapacity);
-    std::string output = "{\\"stepCount\\":" + std::to_string(step_count)
-        + ",\\"steps\\":[";
+    std::string output = "{\"stepCount\":" + std::to_string(step_count)
+        + ",\"steps\":[";
     for (std::uint32_t index = 0; index < step_count; ++index) {
         if (index != 0) output.push_back(',');
         const auto& step = result.diagnostic_steps[index];
-        const char* target = accent_diagnostic_target_name(step.target_index);
-        output += "{\\"stage\\":\\"";
+        output += "{\"stage\":\"";
         output += accent_diagnostic_stage_name(step.stage);
-        output += "\\",\\"target\\":";
+        output += "\",\"target\":";
         if (step.target_index == ipc::kAccentDiagnosticNoTarget) {
             output += "null";
         } else {
-            output += "\\";
-            output += target;
-            output += "\\";
+            output += "\"";
+            output += accent_diagnostic_target_name(step.target_index);
+            output += "\"";
         }
-        output += ",\\"targetIndex\\":";
+        output += ",\"targetIndex\":";
         output += step.target_index == ipc::kAccentDiagnosticNoTarget
             ? "null" : std::to_string(step.target_index);
-        output += ",\\"status\\":\\"";
+        output += ",\"status\":\"";
         output += accent_diagnostic_status_name(step.status);
-        output += "\\",\\"win32Error\\":" + std::to_string(step.win32_error)
-            + ",\\"elapsedMs\\":" + std::to_string(step.elapsed_ms)
-            + ",\\"expected\\":"
+        output += "\",\"win32Error\":" + std::to_string(step.win32_error)
+            + ",\"elapsedMs\":" + std::to_string(step.elapsed_ms)
+            + ",\"expected\":"
             + accent_diagnostic_value_json(step.expected_exists, step.expected_type,
                 step.expected_size, step.expected_dword)
-            + ",\\"actual\\":"
+            + ",\"actual\":"
             + accent_diagnostic_value_json(step.actual_exists, step.actual_type,
                 step.actual_size, step.actual_dword) + "}";
     }
@@ -256,7 +255,7 @@ std::string append_accent_operation_trace(
     std::string body,
     const ipc::AccentResultPayload& result) {
     if (!body.empty() && body.back() == '}') body.pop_back();
-    body += ",\\"operationTrace\\":";
+    body += ",\"operationTrace\":";
     body += accent_operation_trace_json(result);
     body += '}';
     return body;
