@@ -52,6 +52,9 @@ public:
     [[nodiscard]] bool restore_accent(
         ipc::AccentResultPayload& output,
         unsigned long& error_code) noexcept;
+    [[nodiscard]] bool disable_accent_start_taskbar(
+        ipc::AccentResultPayload& output,
+        unsigned long& error_code) noexcept;
     [[nodiscard]] bool query_taskbar_capabilities(
         ipc::TaskbarCapabilitiesPayload& output,
         unsigned long& error_code) noexcept;
