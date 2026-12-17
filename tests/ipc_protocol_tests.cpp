@@ -28,6 +28,10 @@ bool run_ipc_protocol_tests() {
     passed &= expect(!is_valid_frame(frame), "newer protocol minor must fail");
 
     frame = make_frame(MessageType::Ping);
+    frame.protocol_minor = static_cast<std::uint16_t>(kProtocolMinor - 1u);
+    passed &= expect(is_valid_frame(frame), "older compatible protocol minor should pass");
+
+    frame = make_frame(MessageType::Ping);
     frame.payload_size = 1;
     passed &= expect(!is_valid_frame(frame), "unexpected ping payload must fail");
 
