@@ -579,6 +579,48 @@ http::Response handle_request(
     }
 
 
+    if (request.method == "POST"
+        && request.target == "/api/v1/accent/disable-start-taskbar") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The Accent suspension endpoint accepts an empty JSON object only.")};
+        }
+
+        ipc::AccentResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.disable_accent_start_taskbar(result, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Start/taskbar Accent suspension request.",
+                error)};
+        }
+        if (result.result != ipc::AccentResultCode::Success) {
+            const bool ownership_conflict =
+                (result.flags & ipc::kAccentResultOwnershipConflict) != 0;
+            return {
+                ownership_conflict ? 409u : 503u,
+                std::string("{\\"success\\":false,\\"status\\":\\"")
+                    + (ownership_conflict ? "ownership-conflict" : accent_result_name(result.result))
+                    + "\\",\\"win32Error\\":" + std::to_string(result.win32_error)
+                    + ",\\"externalChangesPreserved\\":"
+                    + (ownership_conflict ? "true" : "false") + "}"
+            };
+        }
+        return {
+            200,
+            std::string("{\\"success\\":true,\\"status\\":\\"disabled-for-light"
+                "\\",\\"readbackVerified\\":")
+                + ((result.flags & ipc::kAccentResultReadbackVerified) ? "true" : "false")
+                + ",\\"notificationSent\\":"
+                + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
+                + ",\\"snapshotActive\\":"
+                + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
+                + ",\\"win32Error\\":0}"
+        };
+    }
+
+
     if (request.method == "GET" && request.target == "/api/v1/appearance/capabilities") {
         ipc::AppearanceCapabilitiesPayload capabilities{};
         unsigned long error = ERROR_SUCCESS;
