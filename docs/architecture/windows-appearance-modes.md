@@ -157,7 +157,7 @@ Ante desconexión inesperada del canal o terminación del host, el helper ejecut
 - [x] Etapa 0 — Contrato de Appearance Engine y separación de propiedad documentados.
 - [x] Etapa 1 — CrayonShell ya guarda la selección de modalidad por tema y conserva las reglas existentes como `custom-color`.
 - [x] Etapa 2 — Migración del proveedor de ajustes de CrayonShell de versión 4 a 5, incluido Settings Backup/Restore.
-- [x] Etapa 3 — Implementación del motor nativo, journal independiente, IPC 1.3, endpoints HTTP, recuperación previa al HELLO y restauración en Shutdown/desconexión.
+- [x] Etapa 3 — Implementación del motor nativo, journal independiente, IPC 1.4, endpoints HTTP, recuperación previa al HELLO y restauración en Shutdown/desconexión.
 - [x] Integración de suspensión temporal de Start/taskbar Accent para Windows Light mediante el journal Accent existente, con restauración del valor original exacto.
 
 La compilación y las pruebas de esta modificación de suspensión todavía no se han ejecutado. La operación nueva está expuesta mediante POST /api/v1/accent/disable-start-taskbar y la invoca el controlador CrayonShell antes de aplicar Appearance Light.
