@@ -507,6 +507,32 @@ bool run_windows_accent_engine_tests() {
             && suspension_conflict_journal.data.accent_active,
         "Light suspension must preserve an externally changed Start/taskbar preference and retain its journal");
 
+    FakeRegistry accent_rgb_conflict_registry;
+    seed_registry(accent_rgb_conflict_registry);
+    FakeNotifier accent_rgb_conflict_notifier;
+    FakeJournal accent_rgb_conflict_journal;
+    WindowsAccentEngine accent_rgb_conflict_engine(
+        accent_rgb_conflict_registry, accent_rgb_conflict_notifier,
+        accent_rgb_conflict_journal, {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(accent_rgb_conflict_engine.recover_pending(recovery_error),
+        "Accent RGB conflict test journal should initialize");
+    const auto accent_rgb_conflict_setup =
+        accent_rgb_conflict_engine.apply({0x22, 0x33, 0x44});
+    passed &= expect(
+        accent_rgb_conflict_setup.result == craybridge::windows::ipc::AccentResultCode::Success,
+        "Accent RGB conflict setup should apply a custom color");
+    accent_rgb_conflict_registry.values[{dwm, L"AccentColor"}] = dword(0xFFABCDEFu);
+    const auto accent_rgb_conflict =
+        accent_rgb_conflict_engine.disable_start_taskbar_accent();
+    passed &= expect(
+        accent_rgb_conflict.result == craybridge::windows::ipc::AccentResultCode::RestoreFailed
+            && (accent_rgb_conflict.flags
+                & craybridge::windows::ipc::kAccentResultOwnershipConflict) != 0
+            && get_dword(accent_rgb_conflict_registry, dwm, L"AccentColor") == 0xFFABCDEFu
+            && get_dword(accent_rgb_conflict_registry, personalize, L"ColorPrevalence") == 1
+            && accent_rgb_conflict_journal.data.accent_active,
+        "Light suspension must not overwrite an externally modified Accent RGB value");
+
     // Simulate helper termination after apply: a fresh engine instance must
     // use the persisted journal to recover before accepting Accent requests.
     notifier.effective_rgb = 0x654321;
