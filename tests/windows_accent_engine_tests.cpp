@@ -358,6 +358,29 @@ bool run_windows_accent_engine_tests() {
         changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
         "subsequent color updates should reuse the durable original baseline");
 
+    const auto suspended_for_light = engine.disable_start_taskbar_accent();
+    passed &= expect(
+        suspended_for_light.result == craybridge::windows::ipc::AccentResultCode::Success
+            && (suspended_for_light.flags
+                & craybridge::windows::ipc::kAccentResultReadbackVerified) != 0
+            && (suspended_for_light.flags
+                & craybridge::windows::ipc::kAccentResultNotificationSent) != 0,
+        "Light transition should disable Start/taskbar Accent and verify the native write");
+    passed &= expect(
+        get_dword(registry, personalize, L"ColorPrevalence") == 0,
+        "Light transition must set the Start/taskbar Accent preference to zero");
+    passed &= expect(
+        get_dword(registry, dwm, L"ColorPrevalence") == 1
+            && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
+        "temporary Start/taskbar Accent suspension must preserve title-bar preferences");
+    const auto disabled_session_color = get_dword(registry, dwm, L"AccentColor");
+    const auto resumed_dark = engine.apply({0x10, 0x20, 0x30});
+    passed &= expect(
+        resumed_dark.result == craybridge::windows::ipc::AccentResultCode::Success
+            && get_dword(registry, personalize, L"ColorPrevalence") == 1
+            && get_dword(registry, dwm, L"AccentColor") != disabled_session_color,
+        "returning to custom color should re-enable Accent without replacing the original baseline");
+
     const auto restored = engine.restore();
     passed &= expect(
         restored.result == craybridge::windows::ipc::AccentResultCode::Success,
@@ -380,6 +403,31 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         notifier.calls == notifications_after_restore,
         "idempotent no-op restore should not broadcast redundant notifications");
+
+    // A Light preset may be the first rule applied. It still needs to snapshot
+    // the prior checkbox value so the original user preference can be restored.
+    FakeRegistry light_only_registry;
+    seed_registry(light_only_registry);
+    light_only_registry.values[{personalize, L"ColorPrevalence"}] = dword(1);
+    const auto light_only_original = light_only_registry.values;
+    FakeNotifier light_only_notifier;
+    FakeJournal light_only_journal;
+    WindowsAccentEngine light_only_engine(
+        light_only_registry, light_only_notifier, light_only_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(light_only_engine.recover_pending(recovery_error),
+        "Light-only session should initialize Accent recovery");
+    const auto light_only_result = light_only_engine.disable_start_taskbar_accent();
+    passed &= expect(
+        light_only_result.result == craybridge::windows::ipc::AccentResultCode::Success
+            && get_dword(light_only_registry, personalize, L"ColorPrevalence") == 0
+            && light_only_journal.data.accent_active,
+        "Light-only session should create a recovery journal and turn off Start/taskbar Accent");
+    const auto light_only_restore = light_only_engine.restore();
+    passed &= expect(
+        light_only_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && equal_registry(light_only_registry.values, light_only_original),
+        "leaving a Light-only session must restore the original checkbox value and registry bytes");
 
     // Simulate helper termination after apply: a fresh engine instance must
     // use the persisted journal to recover before accepting Accent requests.
