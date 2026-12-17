@@ -19,6 +19,7 @@ using RegistryKey = std::pair<std::wstring, std::wstring>;
 class FakeRegistry final : public IRegistryStore {
 public:
     std::map<RegistryKey, RegistryValue> values;
+    std::vector<RegistryKey> writes;
     bool accessible = true;
     bool fail_next_write = false;
     int write_calls = 0;
@@ -63,7 +64,9 @@ public:
             value.exists = true;
             value.type = type;
             if (size != 0) value.data.assign(data, data + size);
-            values[{std::wstring(key_path), std::wstring(value_name)}] = std::move(value);
+            const RegistryKey key{std::wstring(key_path), std::wstring(value_name)};
+            values[key] = std::move(value);
+            writes.push_back(key);
             error_code = ERROR_SUCCESS;
             return true;
         } catch (...) {
@@ -453,6 +456,9 @@ bool run_windows_accent_engine_tests() {
             && get_dword(light_only_registry, dwm, L"AccentColor") == 0xFFD77800u
             && get_dword(light_only_registry, explorer, L"AccentColorMenu") == 0xFFD77800u
             && get_dword(light_only_registry, desktop, L"AutoColorization") == 0
+            && !light_only_registry.writes.empty()
+            && light_only_registry.writes.front()
+                == RegistryKey{personalize, L"ColorPrevalence"}
             && light_only_journal.data.accent_active,
         "Light-only session should journal and replace the previous Accent with hidden Windows blue");
     const auto light_only_restore = light_only_engine.restore();
