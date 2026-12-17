@@ -143,6 +143,8 @@ private:
         DWORD& error_code, bool& ownership_conflict, bool& changed) noexcept;
     [[nodiscard]] bool validate_journal(
         const RecoveryJournalData& data) const noexcept;
+    [[nodiscard]] ipc::AccentResultPayload apply(
+        RgbColor color, bool show_start_taskbar) noexcept;
 
     IRegistryStore& registry_;
     IWindowsSettingsNotifier& notifier_;
