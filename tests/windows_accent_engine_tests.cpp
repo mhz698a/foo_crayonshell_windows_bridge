@@ -414,8 +414,40 @@ bool run_windows_accent_engine_tests() {
         get_dword(registry, personalize, L"ColorPrevalence") == 0,
         "light appearance should suppress taskbar Accent without clearing the selected Accent");
     passed &= expect(
-        get_dword(registry, dwm, L"AccentColor") == 0xFF896745u,
-        "light appearance should retain the manually selected Accent in DWM values");
+        light_applied.apps_use_light_theme == 1
+            && light_applied.system_uses_light_theme == 1,
+        "light apply result should report both observed Windows theme preferences");
+    passed &= expect(
+        light_status.apps_use_light_theme == 1
+            && light_status.system_uses_light_theme == 1,
+        "appearance status should independently report both Windows light-mode values");
+    passed &= expect(
+        get_dword(registry, dwm, L"AccentColor") == 0xFF896745u
+            && get_dword(registry, explorer, L"AccentColorMenu") == 0xFF896745u
+            && get_dword(registry, explorer, L"StartColorMenu") == 0xFF896745u,
+        "light appearance should retain the selected Accent in DWM and Explorer values");
+
+    const auto light_palette = registry.values.find({explorer, L"AccentPalette"});
+    bool light_palette_matches = light_palette != registry.values.end()
+        && light_palette->second.exists
+        && light_palette->second.type == REG_BINARY
+        && light_palette->second.data.size() == 32;
+    if (light_palette_matches) {
+        for (std::size_t offset = 0; offset < 32; offset += 4) {
+            light_palette_matches = light_palette_matches
+                && light_palette->second.data[offset] == 0x45
+                && light_palette->second.data[offset + 1] == 0x67
+                && light_palette->second.data[offset + 2] == 0x89
+                && light_palette->second.data[offset + 3] == 0xff;
+        }
+    }
+    passed &= expect(
+        light_palette_matches,
+        "light appearance should retain the selected Accent in all eight Explorer palette entries");
+    passed &= expect(
+        get_dword(registry, dwm, L"ColorPrevalence") == 1
+            && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
+        "light appearance must not alter the independent title-bar/window-border preference");
 
     // A second transition back to dark mode must still keep the first baseline.
     notifier.effective_rgb = 0xA1B2C3;
