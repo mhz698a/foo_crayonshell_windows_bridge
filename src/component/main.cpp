@@ -10,6 +10,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <cstdint>
@@ -206,13 +207,15 @@ std::string accent_diagnostic_value_json(
     std::uint32_t exists,
     std::uint32_t type,
     std::uint32_t size,
-    std::uint32_t dword) {
+    std::uint32_t dword,
+    const char* hex) {
     return std::string("{\"exists\":") + (exists ? "true" : "false")
         + ",\"type\":" + std::to_string(type)
         + ",\"size\":" + std::to_string(size)
         + ",\"dword\":"
         + ((exists && type == REG_DWORD && size == sizeof(std::uint32_t))
-            ? std::to_string(dword) : "null") + "}";
+            ? std::to_string(dword) : "null")
+        + ",\"hex\":\"" + (hex ? hex : "") + "\"}";
 }
 
 std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) {
@@ -242,10 +245,10 @@ std::string accent_operation_trace_json(const ipc::AccentResultPayload& result) 
             + ",\"elapsedMs\":" + std::to_string(step.elapsed_ms)
             + ",\"expected\":"
             + accent_diagnostic_value_json(step.expected_exists, step.expected_type,
-                step.expected_size, step.expected_dword)
+                step.expected_size, step.expected_dword, step.expected_hex)
             + ",\"actual\":"
             + accent_diagnostic_value_json(step.actual_exists, step.actual_type,
-                step.actual_size, step.actual_dword) + "}";
+                step.actual_size, step.actual_dword, step.actual_hex) + "}";
     }
     output += "]}";
     return output;
