@@ -616,6 +616,7 @@ http::Response handle_request(
                 + ((result.flags & ipc::kAccentResultNotificationSent) ? "true" : "false")
                 + ",\"snapshotActive\":"
                 + ((result.flags & ipc::kAccentResultSnapshotActive) ? "true" : "false")
+                + ",\"appliedRgb\":" + std::to_string(result.applied_rgb)
                 + ",\"win32Error\":0}"
         };
     }
