@@ -44,7 +44,7 @@ Las claves y nombres de valor son constantes nativas allowlisted. El protocolo n
 - Notifica al shell/aplicaciones mediante el mecanismo validado para Windows.
 - Verifica lectura posterior y resultado efectivo cuando exista una señal fiable.
 
-Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. El modo Light debe permitir que Windows renderice su barra clara nativa; no se pinta un Brush ni se envía un RGB.
+Appearance no aplica color Accent ni modifica la preferencia de colorización de Inicio/barra de tareas. Antes de aplicar Light, CrayonShell invoca la operación de suspensión del Accent Engine: esta escribe y verifica REG_DWORD 0 en Personalize\\ColorPrevalence, notifica a Windows y conserva activo el journal original de Accent. Así Windows puede renderizar la barra clara nativa sin color de énfasis. No se pinta un Brush ni se envía un RGB.
 
 ## No solapamiento con Windows Accent Engine
 
@@ -53,6 +53,10 @@ El Accent Engine existente conserva la propiedad de los valores relacionados con
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\ColorPrevalence`
 
 Este valor controla el uso del Accent en Inicio/barra de tareas y ya forma parte del journal de Accent.
+
+Para la modalidad Windows Light, el Accent Engine incluye una operación de suspensión explícita que establece este valor en REG_DWORD 0. La operación no restaura ni elimina el journal: guarda la instantánea original exacta, conserva el resto de entradas sin reclamarlas y cambia únicamente el valor esperado de ColorPrevalence. Antes de escribir comprueba que el dato actual sigue perteneciendo a la sesión; tras escribir verifica lectura posterior y envía la notificación de configuración de Windows. Los cambios externos o una lectura/escritura no verificable bloquean la transición a Light. Al salir de la sesión administrada, la restauración ownership-aware devuelve el dato original o elimina el valor si estaba ausente.
+
+La evidencia de la interfaz de Windows 11 está en Configuración → Personalización → Colores: **Mostrar color de énfasis en Inicio y la barra de tareas** solo está disponible con modo oscuro o personalizado. Microsoft Support: https://support.microsoft.com/en-us/windows/experience/personalization/personalize-your-colors-in-windows.
 
 El valor:
 
@@ -82,9 +86,10 @@ Durante una sesión activa, cambiar de Dark a Light o de Light a Dark actualiza 
 CrayonShell coordina los dos motores en serie:
 
 - **Custom color:** Appearance aplica Dark y, después de confirmarlo, Accent aplica el color y activa su preferencia de Inicio/barra.
-- **Windows light:** Accent restaura/libera su sesión y, después de confirmarlo, Appearance aplica Light.
-- **Default / sin regla / opt-out:** Accent restaura primero; Appearance restaura después.
-- **Cambio de modalidad:** se conserva la instantánea original de Appearance durante toda la sesión; Accent se restaura o aplica según la modalidad de destino.
+- **Windows light:** Accent suspende primero la preferencia de color de Inicio/barra (Personalize\\ColorPrevalence=0), confirma lectura posterior y notificación, y mantiene su journal sin restaurarlo. Después Appearance aplica Light. La suspensión también captura la preferencia original si la primera regla activa es Light.
+- **Light → Custom color:** Appearance aplica Dark y, después de confirmarlo, Accent reutiliza el mismo journal, vuelve a activar la preferencia y aplica el color sin reemplazar la instantánea original.
+- **Default / sin regla / opt-out:** Accent restaura primero su journal (incluido el valor original de ColorPrevalence); Appearance restaura después.
+- **Cambio de modalidad:** se conservan las instantáneas originales de Appearance y Accent durante toda la sesión.
 
 No se permite una aplicación nueva mientras exista una restauración anterior sin confirmar. Si una fase falla, se devuelve un estado explícito y los journals permanecen disponibles para recuperación.
 
@@ -152,5 +157,6 @@ Ante desconexión inesperada del canal o terminación del host, el helper ejecut
 - [x] Etapa 1 — CrayonShell ya guarda la selección de modalidad por tema y conserva las reglas existentes como `custom-color`.
 - [x] Etapa 2 — Migración del proveedor de ajustes de CrayonShell de versión 4 a 5, incluido Settings Backup/Restore.
 - [x] Etapa 3 — Implementación del motor nativo, journal independiente, IPC 1.3, endpoints HTTP, recuperación previa al HELLO y restauración en Shutdown/desconexión.
+- [x] Integración de suspensión temporal de Start/taskbar Accent para Windows Light mediante el journal Accent existente, con restauración del valor original exacto.
 
-La compilación de Windows y la ejecución de las pruebas todavía no se han confirmado. El controlador de CrayonShell aún no invoca estas rutas; `windows-light` continúa como intención pendiente hasta completar la orquestación de Appearance/Accent.
+La compilación y las pruebas de esta modificación de suspensión todavía no se han ejecutado. La operación nueva está expuesta mediante POST /api/v1/accent/disable-start-taskbar y la invoca el controlador CrayonShell antes de aplicar Appearance Light.
