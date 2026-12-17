@@ -52,6 +52,45 @@ bool run_ipc_protocol_tests() {
     frame = make_frame(MessageType::TaskbarStatus, sizeof(TaskbarStatusPayload));
     passed &= expect(is_valid_frame(frame), "taskbar status response payload size should pass");
 
+    frame = make_frame(
+        MessageType::QueryWindowsAppearanceCapabilities);
+    passed &= expect(is_valid_frame(frame),
+        "appearance capabilities query should have no payload");
+
+    frame = make_frame(
+        MessageType::WindowsAppearanceCapabilities,
+        sizeof(WindowsAppearanceCapabilitiesPayload));
+    passed &= expect(is_valid_frame(frame),
+        "appearance capabilities response payload size should pass");
+
+    frame = make_frame(
+        MessageType::QueryWindowsAppearanceStatus);
+    passed &= expect(is_valid_frame(frame),
+        "appearance status query should have no payload");
+
+    frame = make_frame(
+        MessageType::WindowsAppearanceStatus,
+        sizeof(WindowsAppearanceStatusPayload));
+    passed &= expect(is_valid_frame(frame),
+        "appearance status response payload size should pass");
+
+    frame = make_frame(
+        MessageType::ApplyWindowsAppearance,
+        sizeof(WindowsAppearanceApplyPayload));
+    passed &= expect(is_valid_frame(frame),
+        "appearance apply request payload size should pass");
+
+    frame = make_frame(
+        MessageType::WindowsAppearanceResult,
+        sizeof(WindowsAppearanceResultPayload));
+    passed &= expect(is_valid_frame(frame),
+        "appearance result payload size should pass");
+
+    frame = make_frame(MessageType::WindowsAppearanceResult,
+        sizeof(WindowsAppearanceResultPayload) - 1);
+    passed &= expect(!is_valid_frame(frame),
+        "incorrect appearance result payload size must fail");
+
     frame = make_frame(MessageType::SetTaskbarTint, sizeof(TaskbarApplyPayload) + 1);
     passed &= expect(!is_valid_frame(frame), "incorrect taskbar tint payload size must fail");
 

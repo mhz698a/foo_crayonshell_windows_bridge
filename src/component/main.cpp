@@ -139,6 +139,67 @@ bool parse_accent_body(std::string_view body, RgbColor& color) noexcept {
     return parse_rgb_hex(wide, color);
 }
 
+bool parse_windows_appearance_body(
+    std::string_view body,
+    ipc::WindowsAppearanceMode& mode,
+    std::uint32_t& rgb) noexcept {
+    constexpr std::string_view dark_prefix = "{\"mode\":\"dark-accent\",\"color\":\"";
+    constexpr std::string_view light_prefix = "{\"mode\":\"light-taskbar\",\"color\":\"";
+    constexpr std::string_view suffix = "\"}";
+    std::string_view prefix;
+    if (body.size() == dark_prefix.size() + 7 + suffix.size()
+        && body.substr(0, dark_prefix.size()) == dark_prefix) {
+        mode = ipc::WindowsAppearanceMode::DarkAccentVisible;
+        prefix = dark_prefix;
+    } else if (body.size() == light_prefix.size() + 7 + suffix.size()
+        && body.substr(0, light_prefix.size()) == light_prefix) {
+        mode = ipc::WindowsAppearanceMode::LightTaskbarNeutral;
+        prefix = light_prefix;
+    } else {
+        return false;
+    }
+    if (body.substr(body.size() - suffix.size()) != suffix) return false;
+
+    std::wstring wide;
+    try {
+        wide.reserve(7);
+        for (const char ch : body.substr(prefix.size(), 7)) {
+            wide.push_back(static_cast<unsigned char>(ch));
+        }
+    } catch (...) {
+        return false;
+    }
+    RgbColor color{};
+    if (!parse_rgb_hex(wide, color)) return false;
+    rgb = (static_cast<std::uint32_t>(color.red) << 16)
+        | (static_cast<std::uint32_t>(color.green) << 8)
+        | static_cast<std::uint32_t>(color.blue);
+    return true;
+}
+
+const char* appearance_mode_name(ipc::WindowsAppearanceMode mode) noexcept {
+    switch (mode) {
+    case ipc::WindowsAppearanceMode::DarkAccentVisible: return "dark-accent";
+    case ipc::WindowsAppearanceMode::LightTaskbarNeutral: return "light-taskbar";
+    default: return "unknown";
+    }
+}
+
+const char* appearance_result_name(ipc::WindowsAppearanceResultCode result) noexcept {
+    switch (result) {
+    case ipc::WindowsAppearanceResultCode::Success: return "success";
+    case ipc::WindowsAppearanceResultCode::Unsupported: return "unsupported";
+    case ipc::WindowsAppearanceResultCode::RegistryReadFailed: return "registry-read-failed";
+    case ipc::WindowsAppearanceResultCode::RegistryWriteFailed: return "registry-write-failed";
+    case ipc::WindowsAppearanceResultCode::ReadbackMismatch: return "readback-mismatch";
+    case ipc::WindowsAppearanceResultCode::NotificationFailed: return "notification-failed";
+    case ipc::WindowsAppearanceResultCode::RestoreFailed: return "restore-failed";
+    case ipc::WindowsAppearanceResultCode::RecoveryUnavailable: return "recovery-unavailable";
+    case ipc::WindowsAppearanceResultCode::OwnershipConflict: return "ownership-conflict";
+    default: return "unknown";
+    }
+}
+
 
 const char* taskbar_state_name(ipc::TaskbarTintState state) noexcept {
     switch (state) {
@@ -370,6 +431,189 @@ http::Response handle_request(
                 error)};
         }
         return {200, "{\"success\":true,\"agent\":\"pong\"}"};
+    }
+
+    if (request.method == "GET"
+        && request.target == "/api/v1/windows-appearance/capabilities") {
+        ipc::WindowsAppearanceCapabilitiesPayload capabilities{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_windows_appearance_capabilities(capabilities, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Windows appearance capabilities.",
+                error)};
+        }
+        const bool supported =
+            (capabilities.flags & ipc::kWindowsAppearanceCapabilitySupported) != 0;
+        const bool theme_values =
+            (capabilities.flags & ipc::kWindowsAppearanceCapabilityThemeValuesAvailable) != 0;
+        const bool accent_values =
+            (capabilities.flags & ipc::kWindowsAppearanceCapabilityAccentValuesAvailable) != 0;
+        const bool registry_access =
+            (capabilities.flags & ipc::kWindowsAppearanceCapabilityRegistryAccess) != 0;
+        const bool recovery_ready =
+            (capabilities.flags & ipc::kWindowsAppearanceCapabilityRecoveryReady) != 0;
+        const std::string provider = capabilities.provider
+            == ipc::kWindowsAppearanceProviderWindows11RegistryV1
+            ? "windows11-registry-v1" : "none";
+        return {
+            200,
+            std::string("{\"success\":true,\"supported\":")
+                + (supported ? "true" : "false")
+                + ",\"provider\":\"" + provider
+                + "\",\"windows\":{\"major\":" + std::to_string(capabilities.windows_major)
+                + ",\"minor\":" + std::to_string(capabilities.windows_minor)
+                + ",\"build\":" + std::to_string(capabilities.windows_build)
+                + "},\"registryAccess\":" + (registry_access ? "true" : "false")
+                + ",\"themeValuesAvailable\":" + (theme_values ? "true" : "false")
+                + ",\"accentValuesAvailable\":" + (accent_values ? "true" : "false")
+                + ",\"recoveryReady\":" + (recovery_ready ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-available\"}"
+        };
+    }
+
+    if (request.method == "GET" && request.target == "/api/v1/windows-appearance/status") {
+        ipc::WindowsAppearanceStatusPayload status{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.query_windows_appearance_status(status, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper could not return Windows appearance status.",
+                error)};
+        }
+        const bool apps_known =
+            (status.flags & ipc::kWindowsAppearanceStatusAppsLightKnown) != 0;
+        const bool system_known =
+            (status.flags & ipc::kWindowsAppearanceStatusSystemLightKnown) != 0;
+        const bool taskbar_known =
+            (status.flags & ipc::kWindowsAppearanceStatusTaskbarAccentKnown) != 0;
+        const bool accent_known =
+            (status.flags & ipc::kWindowsAppearanceStatusAccentColorKnown) != 0;
+        char accent_color[8]{};
+        std::snprintf(accent_color, sizeof(accent_color), "#%06X",
+            static_cast<unsigned int>(status.accent_rgb & 0x00ffffffu));
+        return {
+            200,
+            std::string("{\"success\":true,\"appsUseLightTheme\":")
+                + (apps_known ? std::to_string(status.apps_use_light_theme) : "null")
+                + ",\"systemUsesLightTheme\":"
+                + (system_known ? std::to_string(status.system_uses_light_theme) : "null")
+                + ",\"taskbarAccentVisible\":"
+                + (taskbar_known
+                    ? (status.taskbar_accent_visible != 0 ? "true" : "false") : "null")
+                + ",\"accentColor\":"
+                + (accent_known ? std::string("\"") + accent_color + "\"" : "null")
+                + ",\"visualConfirmation\":\"not-verified\"}"
+        };
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/windows-appearance/apply") {
+        ipc::WindowsAppearanceMode mode{};
+        std::uint32_t accent_rgb = 0;
+        if (!parse_windows_appearance_body(request.body, mode, accent_rgb)) {
+            return {400, error_json(
+                "INVALID_WINDOWS_APPEARANCE",
+                "Expected exactly one supported mode and one #RRGGBB Accent color.")};
+        }
+        ipc::WindowsAppearanceResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.apply_windows_appearance(mode, accent_rgb, result, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Windows appearance request.",
+                error)};
+        }
+        char requested_color[8]{};
+        std::snprintf(requested_color, sizeof(requested_color), "#%06X",
+            static_cast<unsigned int>(result.requested_rgb & 0x00ffffffu));
+        const bool readback =
+            (result.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0;
+        const bool notified =
+            (result.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0;
+        const bool snapshot =
+            (result.flags & ipc::kWindowsAppearanceResultSnapshotActive) != 0;
+        const bool taskbar_suppressed =
+            (result.flags & ipc::kWindowsAppearanceResultTaskbarAccentSuppressed) != 0;
+        const bool ownership_conflict =
+            (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
+        if (result.result != ipc::WindowsAppearanceResultCode::Success) {
+            const unsigned int status = result.result == ipc::WindowsAppearanceResultCode::Unsupported
+                ? 409 : 503;
+            return {
+                status,
+                std::string("{\"success\":false,\"status\":\"")
+                    + appearance_result_name(result.result)
+                    + "\",\"mode\":\"" + appearance_mode_name(result.requested_mode)
+                    + "\",\"accentColor\":\"" + requested_color
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"resultFlags\":" + std::to_string(result.flags)
+                    + ",\"appsUseLightTheme\":" + std::to_string(result.apps_use_light_theme)
+                    + ",\"systemUsesLightTheme\":" + std::to_string(result.system_uses_light_theme)
+                    + ",\"taskbarAccentVisible\":"
+                    + (result.taskbar_accent_visible != 0 ? "true" : "false")
+                    + ",\"readbackVerified\":" + (readback ? "true" : "false")
+                    + ",\"notificationSent\":" + (notified ? "true" : "false")
+                    + ",\"sessionActive\":" + (snapshot ? "true" : "false")
+                    + ",\"taskbarAccentSuppressed\":" + (taskbar_suppressed ? "true" : "false")
+                    + ",\"externalChangesPreserved\":" + (ownership_conflict ? "true" : "false") + "}"
+            };
+        }
+        return {
+            200,
+            std::string("{\"success\":true,\"status\":\"applied\",\"mode\":\"")
+                + appearance_mode_name(result.requested_mode)
+                + "\",\"accentColor\":\"" + requested_color
+                + "\",\"appsUseLightTheme\":" + std::to_string(result.apps_use_light_theme)
+                + ",\"systemUsesLightTheme\":" + std::to_string(result.system_uses_light_theme)
+                + ",\"taskbarAccentVisible\":"
+                + (result.taskbar_accent_visible != 0 ? "true" : "false")
+                + ",\"readbackVerified\":" + (readback ? "true" : "false")
+                + ",\"notificationSent\":" + (notified ? "true" : "false")
+                + ",\"sessionActive\":" + (snapshot ? "true" : "false")
+                + ",\"taskbarAccentSuppressed\":" + (taskbar_suppressed ? "true" : "false")
+                + ",\"externalChangesPreserved\":" + (ownership_conflict ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-verified\"}"
+        };
+    }
+
+    if (request.method == "POST" && request.target == "/api/v1/windows-appearance/restore") {
+        if (!request.body.empty() && request.body != "{}") {
+            return {400, error_json(
+                "INVALID_REQUEST_BODY",
+                "The Windows appearance restore endpoint accepts an empty JSON object only.")};
+        }
+        ipc::WindowsAppearanceResultPayload result{};
+        unsigned long error = ERROR_SUCCESS;
+        if (!agent.restore_windows_appearance(result, error)) {
+            return {503, agent_error_json(
+                "WINDOWS_AGENT_UNAVAILABLE",
+                "The Windows helper did not complete the Windows appearance restoration.",
+                error)};
+        }
+        const bool external_changes =
+            (result.flags & ipc::kWindowsAppearanceResultOwnershipConflict) != 0;
+        const bool notified =
+            (result.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0;
+        if (result.result != ipc::WindowsAppearanceResultCode::Success) {
+            return {
+                503,
+                std::string("{\"success\":false,\"status\":\"")
+                    + appearance_result_name(result.result)
+                    + "\",\"win32Error\":" + std::to_string(result.win32_error)
+                    + ",\"resultFlags\":" + std::to_string(result.flags)
+                    + ",\"notificationSent\":" + (notified ? "true" : "false")
+                    + ",\"externalChangesPreserved\":" + (external_changes ? "true" : "false") + "}"
+            };
+        }
+        return {
+            200,
+            std::string("{\"success\":true,\"status\":\"")
+                + (external_changes ? "restored-with-external-changes" : "restored")
+                + "\",\"externalChangesPreserved\":"
+                + (external_changes ? "true" : "false")
+                + ",\"notificationSent\":" + (notified ? "true" : "false")
+                + ",\"visualConfirmation\":\"not-verified\"}"
+        };
     }
 
     if (request.method == "GET" && request.target == "/api/v1/accent/capabilities") {

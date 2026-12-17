@@ -134,7 +134,14 @@ public:
     [[nodiscard]] bool recover_pending(DWORD& error_code) noexcept;
     [[nodiscard]] ipc::AccentCapabilitiesPayload capabilities() noexcept;
     [[nodiscard]] ipc::AccentResultPayload apply(RgbColor color) noexcept;
+    [[nodiscard]] ipc::AccentResultPayload apply(
+        RgbColor color, ipc::WindowsAppearanceMode mode) noexcept;
     [[nodiscard]] ipc::AccentResultPayload restore() noexcept;
+    [[nodiscard]] ipc::WindowsAppearanceCapabilitiesPayload appearance_capabilities() noexcept;
+    [[nodiscard]] ipc::WindowsAppearanceStatusPayload appearance_status() noexcept;
+    [[nodiscard]] ipc::WindowsAppearanceResultPayload apply_appearance(
+        ipc::WindowsAppearanceMode mode, std::uint32_t accent_rgb) noexcept;
+    [[nodiscard]] ipc::WindowsAppearanceResultPayload restore_appearance() noexcept;
 
 private:
     [[nodiscard]] bool restore_journal(

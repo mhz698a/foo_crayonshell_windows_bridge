@@ -36,6 +36,10 @@ const wchar_t* ipc_operation_name(ipc::MessageType type) noexcept {
     case ipc::MessageType::QueryAccentCapabilities: return L"accent.capabilities";
     case ipc::MessageType::ApplyAccent: return L"accent.apply";
     case ipc::MessageType::RestoreAccent: return L"accent.restore";
+    case ipc::MessageType::QueryWindowsAppearanceCapabilities: return L"appearance.capabilities";
+    case ipc::MessageType::QueryWindowsAppearanceStatus: return L"appearance.status";
+    case ipc::MessageType::ApplyWindowsAppearance: return L"appearance.apply";
+    case ipc::MessageType::RestoreWindowsAppearance: return L"appearance.restore";
     case ipc::MessageType::QueryTaskbarCapabilities: return L"taskbar.capabilities";
     case ipc::MessageType::SetTaskbarTint: return L"taskbar.apply";
     case ipc::MessageType::RestoreTaskbarTint: return L"taskbar.restore";
@@ -423,6 +427,25 @@ bool AgentProcess::start(
             return false;
         }
 
+        // HELLO only proves that the IPC pipe is alive. Do not publish the
+        // helper as healthy until its durable appearance journal has actually
+        // been reconciled; otherwise a transient recovery failure can leave a
+        // connected agent permanently unable to accept Appearance commands.
+        ipc::WindowsAppearanceCapabilitiesPayload appearance_capabilities{};
+        if (!exchange_locked(
+                ipc::MessageType::QueryWindowsAppearanceCapabilities, nullptr, 0,
+                ipc::MessageType::WindowsAppearanceCapabilities,
+                &appearance_capabilities, sizeof(appearance_capabilities), error_code)) {
+            stop_locked();
+            return false;
+        }
+        if ((appearance_capabilities.flags
+                & ipc::kWindowsAppearanceCapabilityRecoveryReady) == 0) {
+            error_code = ERROR_INVALID_STATE;
+            stop_locked();
+            return false;
+        }
+
         // Native Windows Accent is persistent system personalization and must
         // be re-applied after helper restart regardless of foreground focus.
         if (has_desired_accent_) {
@@ -436,6 +459,19 @@ bool AgentProcess::start(
                     ipc::MessageType::ApplyAccent, &accent_request, sizeof(accent_request),
                     ipc::MessageType::AccentResult, &accent_response,
                     sizeof(accent_response), error_code)) {
+                stop_locked();
+                return false;
+            }
+        }
+        if (has_desired_appearance_) {
+            ipc::WindowsAppearanceApplyPayload appearance_request{
+                desired_appearance_mode_, desired_appearance_rgb_};
+            ipc::WindowsAppearanceResultPayload appearance_response{};
+            if (!exchange_locked(
+                    ipc::MessageType::ApplyWindowsAppearance,
+                    &appearance_request, sizeof(appearance_request),
+                    ipc::MessageType::WindowsAppearanceResult,
+                    &appearance_response, sizeof(appearance_response), error_code)) {
                 stop_locked();
                 return false;
             }
@@ -620,6 +656,64 @@ bool AgentProcess::restore_accent(
     return exchange_locked(
         ipc::MessageType::RestoreAccent, nullptr, 0,
         ipc::MessageType::AccentResult, &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_windows_appearance_capabilities(
+    ipc::WindowsAppearanceCapabilitiesPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryWindowsAppearanceCapabilities, nullptr, 0,
+        ipc::MessageType::WindowsAppearanceCapabilities,
+        &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::query_windows_appearance_status(
+    ipc::WindowsAppearanceStatusPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(
+        ipc::MessageType::QueryWindowsAppearanceStatus, nullptr, 0,
+        ipc::MessageType::WindowsAppearanceStatus,
+        &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::apply_windows_appearance(
+    ipc::WindowsAppearanceMode mode, std::uint32_t accent_rgb,
+    ipc::WindowsAppearanceResultPayload& output,
+    unsigned long& error_code) noexcept {
+    if ((accent_rgb & 0xff000000u) != 0
+        || (mode != ipc::WindowsAppearanceMode::DarkAccentVisible
+            && mode != ipc::WindowsAppearanceMode::LightTaskbarNeutral)) {
+        error_code = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    ipc::WindowsAppearanceApplyPayload request{mode, accent_rgb};
+    std::lock_guard<std::mutex> lock(mutex_);
+    // The unified appearance session supersedes the legacy independent
+    // Accent/Taskbar desired-state requests. Keep only one restore owner.
+    has_desired_accent_ = false;
+    has_desired_taskbar_ = false;
+    desired_appearance_mode_ = mode;
+    desired_appearance_rgb_ = accent_rgb;
+    has_desired_appearance_ = true;
+    return exchange_locked(
+        ipc::MessageType::ApplyWindowsAppearance, &request, sizeof(request),
+        ipc::MessageType::WindowsAppearanceResult,
+        &output, sizeof(output), error_code);
+}
+
+bool AgentProcess::restore_windows_appearance(
+    ipc::WindowsAppearanceResultPayload& output,
+    unsigned long& error_code) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    has_desired_appearance_ = false;
+    has_desired_accent_ = false;
+    has_desired_taskbar_ = false;
+    return exchange_locked(
+        ipc::MessageType::RestoreWindowsAppearance, nullptr, 0,
+        ipc::MessageType::WindowsAppearanceResult,
+        &output, sizeof(output), error_code);
 }
 
 bool AgentProcess::query_taskbar_capabilities(

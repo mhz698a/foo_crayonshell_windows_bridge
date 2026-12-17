@@ -63,7 +63,8 @@ struct AllowedTarget {
 
 constexpr std::size_t kLegacyTargetCount = 6;
 constexpr std::size_t kPreviousTargetCount = 7;
-constexpr std::array<AllowedTarget, 8> kAllowedTargets{{
+constexpr std::size_t kAccentOnlyTargetCount = 8;
+constexpr std::array<AllowedTarget, 10> kAllowedTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
@@ -71,7 +72,9 @@ constexpr std::array<AllowedTarget, 8> kAllowedTargets{{
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
     {L"Control Panel\\Desktop", L"AutoColorization"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"},
-    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"}
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme"}
 }};
 
 bool allowed_target(const RecoveryJournalEntry& entry) noexcept {
@@ -146,6 +149,7 @@ bool serialize(
     if (!input.accent_active
         || (entry_count != kLegacyTargetCount
             && entry_count != kPreviousTargetCount
+            && entry_count != kAccentOnlyTargetCount
             && entry_count != kAllowedTargets.size())) {
         error_code = ERROR_INVALID_DATA;
         return false;
@@ -251,6 +255,7 @@ bool deserialize(
         || header.flags != 1u
         || (header.entry_count != kLegacyTargetCount
             && header.entry_count != kPreviousTargetCount
+            && header.entry_count != kAccentOnlyTargetCount
             && header.entry_count != kAllowedTargets.size())
         || header.payload_size != input.size() - sizeof(JournalDiskHeader)) {
         error_code = ERROR_INVALID_DATA;

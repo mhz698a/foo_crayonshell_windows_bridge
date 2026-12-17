@@ -168,6 +168,8 @@ void seed_registry(FakeRegistry& registry) {
     registry.values[{explorer, L"AccentColorMenu"}] = dword(0xFF332211u);
     registry.values[{explorer, L"StartColorMenu"}] = dword(0xFF332211u);
     registry.values[{personalize, L"ColorPrevalence"}] = dword(0);
+    registry.values[{personalize, L"AppsUseLightTheme"}] = dword(1);
+    registry.values[{personalize, L"SystemUsesLightTheme"}] = dword(1);
     // The separate title-bar/window-border preference must not be altered.
     registry.values[{dwm, L"ColorPrevalence"}] = dword(1);
     registry.values[{dwm, L"EnableWindowColorization"}] = dword(1);
@@ -253,17 +255,44 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         (ready_capabilities.flags & craybridge::windows::ipc::kAccentCapabilitySupported) != 0,
         "Windows 11 workstation should select provider after successful recovery");
-
-    const auto applied = engine.apply({0x12, 0x34, 0x56});
+    const auto appearance_capabilities = engine.appearance_capabilities();
     passed &= expect(
-        applied.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "apply should commit a recovery journal before writing registry values");
-    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
+        (appearance_capabilities.flags
+            & craybridge::windows::ipc::kWindowsAppearanceCapabilitySupported) != 0
+            && (appearance_capabilities.flags
+                & craybridge::windows::ipc::kWindowsAppearanceCapabilityThemeValuesAvailable) != 0,
+        "appearance capabilities should require readable Windows mode values and recovery readiness");
+
+    const auto applied = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00123456u);
+    passed &= expect(
+        applied.result == ipc::WindowsAppearanceResultCode::Success
+            && applied.requested_mode == ipc::WindowsAppearanceMode::DarkAccentVisible
+            && applied.requested_rgb == 0x00123456u,
+        "explicit dark appearance should apply through the typed Windows Appearance contract");
+    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 10,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
-        applied.effective_rgb == 0x123456
-            && (applied.flags & craybridge::windows::ipc::kAccentResultEffectiveStateVerified) != 0,
-        "apply should return the DWM-reported effective RGB color");
+        (applied.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && (applied.flags & ipc::kWindowsAppearanceResultNotificationSent) != 0
+            && (applied.flags & ipc::kWindowsAppearanceResultSnapshotActive) != 0,
+        "dark appearance should report registry verification, notification and active recovery snapshot separately");
+    passed &= expect(
+        applied.apps_use_light_theme == 0
+            && applied.system_uses_light_theme == 0
+            && applied.taskbar_accent_visible == 1,
+        "dark appearance result should report dark app/system modes and visible taskbar Accent");
+    const auto dark_status = engine.appearance_status();
+    passed &= expect(
+        (dark_status.flags & ipc::kWindowsAppearanceStatusAppsLightKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusSystemLightKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusTaskbarAccentKnown) != 0
+            && (dark_status.flags & ipc::kWindowsAppearanceStatusAccentColorKnown) != 0
+            && dark_status.apps_use_light_theme == 0
+            && dark_status.system_uses_light_theme == 0
+            && dark_status.taskbar_accent_visible == 1
+            && dark_status.accent_rgb == 0x123456u,
+        "appearance status should expose the exact dark mode, visible Accent and selected RGB");
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFF563412u,
         "DWM AccentColor should use the Windows ABGR DWORD representation");
@@ -275,7 +304,11 @@ bool run_windows_accent_engine_tests() {
         "manual accent should disable wallpaper auto-colorization while active");
     passed &= expect(
         get_dword(registry, personalize, L"ColorPrevalence") == 1,
-        "native accent apply should enable the Start/taskbar accent preference");
+        "dark appearance should enable the Start/taskbar accent preference");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 0
+            && get_dword(registry, personalize, L"SystemUsesLightTheme") == 0,
+        "dark appearance should set both Windows theme preferences to dark");
 
     const auto palette_applied = registry.values.find({explorer, L"AccentPalette"});
     bool palette_matches = palette_applied != registry.values.end()
@@ -306,7 +339,7 @@ bool run_windows_accent_engine_tests() {
     seed_registry(legacy_registry);
     FakeJournal legacy_journal;
     legacy_journal.data = journal.data;
-    legacy_journal.data.accent_entries.pop_back();
+    legacy_journal.data.accent_entries.resize(7);
     for (const auto& entry : legacy_journal.data.accent_entries) {
         legacy_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
     }
@@ -330,8 +363,7 @@ bool run_windows_accent_engine_tests() {
     seed_registry(oldest_registry);
     FakeJournal oldest_journal;
     oldest_journal.data = journal.data;
-    oldest_journal.data.accent_entries.pop_back();
-    oldest_journal.data.accent_entries.pop_back();
+    oldest_journal.data.accent_entries.resize(6);
     for (const auto& entry : oldest_journal.data.accent_entries) {
         oldest_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
     }
@@ -344,24 +376,95 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(oldest_registry, personalize, L"ColorPrevalence") == 0,
         "six-entry recovery must not claim the added Start/taskbar checkbox");
+    passed &= expect(
+        get_dword(oldest_registry, personalize, L"AppsUseLightTheme") == 1
+            && get_dword(oldest_registry, personalize, L"SystemUsesLightTheme") == 1,
+        "legacy Accent recovery must leave Windows light/dark preferences untouched");
     const auto oldest_palette = oldest_registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         oldest_palette != oldest_registry.values.end()
             && oldest_palette->second.data == palette_original.data,
         "six-entry recovery must preserve AccentPalette it never owned");
 
-    // A second apply must keep the first baseline while updating the expected
-    // owned values written by the bridge.
-    notifier.effective_rgb = 0xA1B2C3;
-    const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
+    // Switching to light mode updates the expected values but must retain
+    // the first captured baseline. Accent remains selected while taskbar
+    // Accent prevalence is suppressed.
+    const auto light_applied = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::LightTaskbarNeutral, 0x00456789u);
     passed &= expect(
-        changed_again.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "subsequent color updates should reuse the durable original baseline");
+        light_applied.result == ipc::WindowsAppearanceResultCode::Success
+            && light_applied.requested_mode == ipc::WindowsAppearanceMode::LightTaskbarNeutral
+            && light_applied.requested_rgb == 0x00456789u,
+        "light appearance should apply through the unified session IPC result");
+    passed &= expect(
+        (light_applied.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && (light_applied.flags & ipc::kWindowsAppearanceResultTaskbarAccentSuppressed) != 0,
+        "light appearance result should distinguish registry verification and taskbar Accent suppression");
+    const auto light_status = engine.appearance_status();
+    passed &= expect(
+        (light_status.flags & ipc::kWindowsAppearanceStatusAccentColorKnown) != 0
+            && light_status.accent_rgb == 0x00456789u
+            && light_status.taskbar_accent_visible == 0,
+        "appearance status should report retained Accent color and suppressed taskbar prevalence");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 1
+            && get_dword(registry, personalize, L"SystemUsesLightTheme") == 1,
+        "light appearance should set both Windows theme preferences to light");
+    passed &= expect(
+        get_dword(registry, personalize, L"ColorPrevalence") == 0,
+        "light appearance should suppress taskbar Accent without clearing the selected Accent");
+    passed &= expect(
+        light_applied.apps_use_light_theme == 1
+            && light_applied.system_uses_light_theme == 1,
+        "light apply result should report both observed Windows theme preferences");
+    passed &= expect(
+        light_status.apps_use_light_theme == 1
+            && light_status.system_uses_light_theme == 1,
+        "appearance status should independently report both Windows light-mode values");
+    passed &= expect(
+        get_dword(registry, dwm, L"AccentColor") == 0xFF896745u
+            && get_dword(registry, explorer, L"AccentColorMenu") == 0xFF896745u
+            && get_dword(registry, explorer, L"StartColorMenu") == 0xFF896745u,
+        "light appearance should retain the selected Accent in DWM and Explorer values");
 
-    const auto restored = engine.restore();
+    const auto light_palette = registry.values.find({explorer, L"AccentPalette"});
+    bool light_palette_matches = light_palette != registry.values.end()
+        && light_palette->second.exists
+        && light_palette->second.type == REG_BINARY
+        && light_palette->second.data.size() == 32;
+    if (light_palette_matches) {
+        for (std::size_t offset = 0; offset < 32; offset += 4) {
+            light_palette_matches = light_palette_matches
+                && light_palette->second.data[offset] == 0x45
+                && light_palette->second.data[offset + 1] == 0x67
+                && light_palette->second.data[offset + 2] == 0x89
+                && light_palette->second.data[offset + 3] == 0xff;
+        }
+    }
     passed &= expect(
-        restored.result == craybridge::windows::ipc::AccentResultCode::Success,
-        "restore should return to the original registry state");
+        light_palette_matches,
+        "light appearance should retain the selected Accent in all eight Explorer palette entries");
+    passed &= expect(
+        get_dword(registry, dwm, L"ColorPrevalence") == 1
+            && get_dword(registry, dwm, L"EnableWindowColorization") == 1,
+        "light appearance must not alter the independent title-bar/window-border preference");
+
+    // A second transition back to dark mode must still keep the first baseline.
+    notifier.effective_rgb = 0xA1B2C3;
+    const auto changed_again = engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00A1B2C3u);
+    passed &= expect(
+        changed_again.result == ipc::WindowsAppearanceResultCode::Success
+            && (changed_again.flags & ipc::kWindowsAppearanceResultReadbackVerified) != 0
+            && changed_again.apps_use_light_theme == 0
+            && changed_again.system_uses_light_theme == 0
+            && changed_again.taskbar_accent_visible == 1,
+        "returning from light to explicit dark mode should re-enable taskbar Accent and reuse the original baseline");
+
+    const auto restored = engine.restore_appearance();
+    passed &= expect(
+        restored.result == craybridge::windows::ipc::WindowsAppearanceResultCode::Success,
+        "appearance restore should return to the original registry state");
     passed &= expect(
         equal_registry(registry.values, original),
         "restore must preserve exact types, bytes and missing values");
@@ -406,7 +509,9 @@ bool run_windows_accent_engine_tests() {
         ownership_apply.result == craybridge::windows::ipc::AccentResultCode::Success,
         "ownership test apply should succeed");
     const auto externally_owned = dword(0xFFABCDEFu);
+    const auto externally_owned_theme = dword(1);
     registry.values[{dwm, L"AccentColor"}] = externally_owned;
+    registry.values[{personalize, L"AppsUseLightTheme"}] = externally_owned_theme;
     const auto ownership_restore = restarted_engine.restore();
     passed &= expect(
         ownership_restore.result == craybridge::windows::ipc::AccentResultCode::Success
@@ -416,6 +521,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
         "restore must preserve a value no longer owned by the bridge");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 1,
+        "restore must preserve an externally changed Windows theme preference");
     passed &= expect(
         get_dword(registry, dwm, L"ColorizationColor") == 0xC4112233u,
         "restore must still restore untouched values owned by the bridge");
@@ -521,6 +629,76 @@ bool run_windows_accent_engine_tests() {
             && equal_registry(mismatch_registry.values, mismatch_original),
         "Accent restore should remain available when DWM telemetry cannot be queried");
 
+    // A partial restore must leave the durable journal available so a
+    // newly started helper can finish the remaining owned values.
+    FakeRegistry interrupted_registry;
+    seed_registry(interrupted_registry);
+    const auto interrupted_original = interrupted_registry.values;
+    FakeNotifier interrupted_notifier;
+    FakeJournal interrupted_journal;
+    WindowsAccentEngine interrupted_engine(
+        interrupted_registry, interrupted_notifier, interrupted_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(interrupted_engine.recover_pending(recovery_error),
+        "interrupted restore test should initialize recovery");
+    const auto interrupted_apply = interrupted_engine.apply_appearance(
+        ipc::WindowsAppearanceMode::LightTaskbarNeutral, 0x00335577u);
+    passed &= expect(
+        interrupted_apply.result == ipc::WindowsAppearanceResultCode::Success,
+        "interrupted restore setup should apply light appearance");
+    interrupted_registry.fail_next_write = true;
+    const auto partial_restore = interrupted_engine.restore_appearance();
+    passed &= expect(
+        partial_restore.result == ipc::WindowsAppearanceResultCode::RestoreFailed
+            && interrupted_journal.data.accent_active,
+        "partial registry restore must report failure and retain the recovery journal");
+    WindowsAccentEngine resumed_engine(
+        interrupted_registry, interrupted_notifier, interrupted_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(resumed_engine.recover_pending(recovery_error),
+        "a restarted helper should finish an interrupted partial restore");
+    passed &= expect(
+        equal_registry(interrupted_registry.values, interrupted_original)
+            && !interrupted_journal.data.accent_active,
+        "startup recovery should restore all remaining values and clear the journal");
+
+    // If registry restoration succeeds but shell notification fails, keep
+    // the journal active and retry the notification on the next startup.
+    FakeRegistry notification_registry;
+    seed_registry(notification_registry);
+    const auto notification_original = notification_registry.values;
+    FakeNotifier notification_notifier;
+    FakeJournal notification_journal;
+    WindowsAccentEngine notification_engine(
+        notification_registry, notification_notifier, notification_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(notification_engine.recover_pending(recovery_error),
+        "notification retry test should initialize recovery");
+    const auto notification_apply = notification_engine.apply_appearance(
+        ipc::WindowsAppearanceMode::DarkAccentVisible, 0x00664422u);
+    passed &= expect(
+        notification_apply.result == ipc::WindowsAppearanceResultCode::Success,
+        "notification retry setup should apply dark appearance");
+    notification_notifier.succeeds = false;
+    const auto notification_restore = notification_engine.restore_appearance();
+    passed &= expect(
+        notification_restore.result == ipc::WindowsAppearanceResultCode::RestoreFailed
+            && notification_journal.data.accent_active
+            && equal_registry(notification_registry.values, notification_original),
+        "failed restore notification must retain the journal after registry values are restored");
+    const int notification_attempts_after_failure = notification_notifier.calls;
+    notification_notifier.succeeds = true;
+    WindowsAccentEngine notification_resumed_engine(
+        notification_registry, notification_notifier, notification_journal,
+        {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(notification_resumed_engine.recover_pending(recovery_error),
+        "startup recovery should retry a previously failed shell notification");
+    passed &= expect(
+        notification_notifier.calls == notification_attempts_after_failure + 1
+            && !notification_journal.data.accent_active
+            && equal_registry(notification_registry.values, notification_original),
+        "retry should notify the shell again before clearing the restored journal");
+
     FakeJournal corrupt_journal;
     corrupt_journal.fail_load = true;
     WindowsAccentEngine corrupt(
@@ -531,6 +709,11 @@ bool run_windows_accent_engine_tests() {
             && (corrupt.capabilities().flags
                 & craybridge::windows::ipc::kAccentCapabilitySupported) == 0,
         "corrupt or unreadable journal must fail closed and disable Accent changes");
+    const auto corrupt_appearance_capabilities = corrupt.appearance_capabilities();
+    passed &= expect(
+        (corrupt_appearance_capabilities.flags
+            & craybridge::windows::ipc::kWindowsAppearanceCapabilityRecoveryReady) == 0,
+        "Appearance capabilities must not report recovery-ready while the durable journal is unreadable");
 
     FakeRegistry arm_registry;
     seed_registry(arm_registry);

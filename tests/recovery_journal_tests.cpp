@@ -19,7 +19,7 @@ struct Target {
     const wchar_t* name;
 };
 
-constexpr std::array<Target, 8> kTargets{{
+constexpr std::array<Target, 10> kTargets{{
     {L"Software\\Microsoft\\Windows\\DWM", L"AccentColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor"},
     {L"Software\\Microsoft\\Windows\\DWM", L"ColorizationAfterglow"},
@@ -27,7 +27,9 @@ constexpr std::array<Target, 8> kTargets{{
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu"},
     {L"Control Panel\\Desktop", L"AutoColorization"},
     {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"ColorPrevalence"},
-    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"}
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"AccentPalette"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme"},
+    {L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme"}
 }};
 
 RegistryValue dword(std::uint32_t value) {
@@ -73,15 +75,15 @@ RecoveryJournalData sample_journal() {
         RecoveryJournalEntry entry;
         entry.key_path = kTargets[i].key;
         entry.value_name = kTargets[i].name;
-        if (i == kTargets.size() - 2) {
+        if (i == 8) {
             // Missing DWORD registry values survive a crash/restore exactly.
             entry.original = {};
-        } else if (i == kTargets.size() - 1) {
+        } else if (i == 7) {
             entry.original = accent_palette(0x10);
         } else {
             entry.original = dword(0x10000000u + static_cast<std::uint32_t>(i));
         }
-        entry.expected = i == kTargets.size() - 1
+        entry.expected = i == 7
             ? accent_palette(0x80)
             : dword(0xAABBCC00u + static_cast<std::uint32_t>(i));
         data.accent_entries.push_back(std::move(entry));
@@ -124,21 +126,31 @@ bool run_recovery_journal_tests() {
     const auto expected = sample_journal();
     DWORD error = ERROR_SUCCESS;
 
-    auto previous_expected = expected;
-    previous_expected.accent_entries.pop_back();
-    passed &= expect(writer.save(previous_expected, error),
-        "journal writer should continue accepting the previous seven-entry format");
-
     // A new store instance simulates a new helper process after a crash.
     WindowsRecoveryJournalStore restarted(journal_path);
-    RecoveryJournalData recovered_previous;
-    passed &= expect(restarted.load(recovered_previous, error),
-        "a fresh helper instance should load a previous seven-entry journal");
-    passed &= expect(equal_journal(previous_expected, recovered_previous),
-        "previous journal round-trip should preserve all seven old registry entries");
 
-    auto legacy_expected = previous_expected;
-    legacy_expected.accent_entries.pop_back();
+    auto previous_eight = expected;
+    previous_eight.accent_entries.resize(8);
+    passed &= expect(writer.save(previous_eight, error),
+        "journal writer should continue accepting the previous eight-entry Accent journal");
+    RecoveryJournalData recovered_eight;
+    passed &= expect(restarted.load(recovered_eight, error),
+        "a fresh helper instance should load a previous eight-entry journal");
+    passed &= expect(equal_journal(previous_eight, recovered_eight),
+        "eight-entry journal round-trip should preserve all prior Accent values");
+
+    auto previous_seven = expected;
+    previous_seven.accent_entries.resize(7);
+    passed &= expect(writer.save(previous_seven, error),
+        "journal writer should continue accepting the previous seven-entry format");
+    RecoveryJournalData recovered_seven;
+    passed &= expect(restarted.load(recovered_seven, error),
+        "a fresh helper instance should load a previous seven-entry journal");
+    passed &= expect(equal_journal(previous_seven, recovered_seven),
+        "seven-entry journal round-trip should preserve all prior Accent values");
+
+    auto legacy_expected = expected;
+    legacy_expected.accent_entries.resize(6);
     passed &= expect(writer.save(legacy_expected, error),
         "journal writer should continue accepting the oldest six-entry format");
     RecoveryJournalData recovered_legacy;
@@ -148,10 +160,10 @@ bool run_recovery_journal_tests() {
         "oldest journal round-trip should preserve its six registry entries");
 
     passed &= expect(writer.save(expected, error),
-        "journal save should write the new eight-entry protected journal");
+        "journal save should write the new ten-entry appearance journal");
     RecoveryJournalData recovered;
     passed &= expect(restarted.load(recovered, error),
-        "a fresh helper instance should load the new journal");
+        "a fresh helper instance should load the new appearance journal");
     passed &= expect(equal_journal(expected, recovered),
         "journal round-trip should preserve original and expected registry bytes");
 
