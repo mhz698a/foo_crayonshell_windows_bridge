@@ -12,7 +12,7 @@ If Appearance restoration fails, the agent writes an Error Log event containing 
 
 ## Unexpected IPC loss and helper restart
 
-If the component pipe closes without an orderly Shutdown message, the agent attempts the same Appearance restore before exiting. If the helper process terminates before it can run cleanup, the journal remains durable. A replacement helper loads and reconciles that journal before sending HELLO or accepting commands.
+If the component pipe closes without an orderly Shutdown message, the agent attempts the same Appearance restore before exiting. If the helper process terminates before it can run cleanup, the journal remains durable. A replacement helper loads and reconciles that journal before sending HELLO. The component then checks the explicit RecoveryReady capability before considering the helper healthy; a helper whose journal could not be reconciled is stopped and retried by the supervisor.
 
 When the supervisor restarts a helper while the component is still active, it restores the persisted baseline first; the component then reapplies its last in-memory desired Appearance intent. This preserves the active user rule without adopting the already modified registry state as a new baseline.
 
