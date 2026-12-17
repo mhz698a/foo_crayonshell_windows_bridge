@@ -6,9 +6,9 @@ The CrayonShell `dark-accent` intent is sent through the typed Windows Appearanc
 
 The native engine applies and reads back the owned state as one operation:
 
-- `Personalize\\Themes\\AppsUseLightTheme` = 0
-- `Personalize\\Themes\\SystemUsesLightTheme` = 0
-- `Personalize\\ColorPrevalence` = 1, enabling the Start/taskbar Accent preference
+- `Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\AppsUseLightTheme` = 0
+- `Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\SystemUsesLightTheme` = 0
+- `Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\ColorPrevalence` = 1, enabling the Start/taskbar Accent preference
 - Accent DWORD values and the eight-entry Explorer Accent palette use the requested RGB value
 
 The returned payload reports the requested mode/color, readback verification, notification delivery, active recovery snapshot, and observed app/system/taskbar-prevalence values. The status query independently reports which values are known and their current values.
