@@ -429,6 +429,31 @@ bool run_windows_accent_engine_tests() {
             && equal_registry(light_only_registry.values, light_only_original),
         "leaving a Light-only session must restore the original checkbox value and registry bytes");
 
+    FakeRegistry missing_preference_registry;
+    seed_registry(missing_preference_registry);
+    missing_preference_registry.values.erase({personalize, L"ColorPrevalence"});
+    const auto missing_preference_original = missing_preference_registry.values;
+    FakeNotifier missing_preference_notifier;
+    FakeJournal missing_preference_journal;
+    WindowsAccentEngine missing_preference_engine(
+        missing_preference_registry, missing_preference_notifier,
+        missing_preference_journal, {10, 0, 26100, VER_NT_WORKSTATION});
+    passed &= expect(missing_preference_engine.recover_pending(recovery_error),
+        "missing Start/taskbar preference journal should initialize");
+    const auto missing_preference_apply =
+        missing_preference_engine.disable_start_taskbar_accent();
+    passed &= expect(
+        missing_preference_apply.result == craybridge::windows::ipc::AccentResultCode::Success
+            && get_dword(missing_preference_registry, personalize, L"ColorPrevalence") == 0,
+        "Light-only session should create a temporary DWORD when the preference was absent");
+    const auto missing_preference_restore = missing_preference_engine.restore();
+    passed &= expect(
+        missing_preference_restore.result == craybridge::windows::ipc::AccentResultCode::Success
+            && equal_registry(missing_preference_registry.values, missing_preference_original)
+            && missing_preference_registry.values.find({personalize, L"ColorPrevalence"})
+                == missing_preference_registry.values.end(),
+        "leaving Light should remove ColorPrevalence when it was originally absent");
+
     // Simulate helper termination after apply: a fresh engine instance must
     // use the persisted journal to recover before accepting Accent requests.
     notifier.effective_rgb = 0x654321;
