@@ -168,6 +168,8 @@ void seed_registry(FakeRegistry& registry) {
     registry.values[{explorer, L"AccentColorMenu"}] = dword(0xFF332211u);
     registry.values[{explorer, L"StartColorMenu"}] = dword(0xFF332211u);
     registry.values[{personalize, L"ColorPrevalence"}] = dword(0);
+    registry.values[{personalize, L"AppsUseLightTheme"}] = dword(1);
+    registry.values[{personalize, L"SystemUsesLightTheme"}] = dword(1);
     // The separate title-bar/window-border preference must not be altered.
     registry.values[{dwm, L"ColorPrevalence"}] = dword(1);
     registry.values[{dwm, L"EnableWindowColorization"}] = dword(1);
@@ -258,7 +260,7 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         applied.result == craybridge::windows::ipc::AccentResultCode::Success,
         "apply should commit a recovery journal before writing registry values");
-    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 8,
+    passed &= expect(journal.data.accent_active && journal.data.accent_entries.size() == 10,
         "successful apply should journal Accent values, Start/taskbar preference and AccentPalette");
     passed &= expect(
         applied.effective_rgb == 0x123456
@@ -275,7 +277,11 @@ bool run_windows_accent_engine_tests() {
         "manual accent should disable wallpaper auto-colorization while active");
     passed &= expect(
         get_dword(registry, personalize, L"ColorPrevalence") == 1,
-        "native accent apply should enable the Start/taskbar accent preference");
+        "dark appearance should enable the Start/taskbar accent preference");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 0
+            && get_dword(registry, personalize, L"SystemUsesLightTheme") == 0,
+        "dark appearance should set both Windows theme preferences to dark");
 
     const auto palette_applied = registry.values.find({explorer, L"AccentPalette"});
     bool palette_matches = palette_applied != registry.values.end()
@@ -306,7 +312,7 @@ bool run_windows_accent_engine_tests() {
     seed_registry(legacy_registry);
     FakeJournal legacy_journal;
     legacy_journal.data = journal.data;
-    legacy_journal.data.accent_entries.pop_back();
+    legacy_journal.data.accent_entries.resize(7);
     for (const auto& entry : legacy_journal.data.accent_entries) {
         legacy_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
     }
@@ -330,8 +336,7 @@ bool run_windows_accent_engine_tests() {
     seed_registry(oldest_registry);
     FakeJournal oldest_journal;
     oldest_journal.data = journal.data;
-    oldest_journal.data.accent_entries.pop_back();
-    oldest_journal.data.accent_entries.pop_back();
+    oldest_journal.data.accent_entries.resize(6);
     for (const auto& entry : oldest_journal.data.accent_entries) {
         oldest_registry.values[{entry.key_path, entry.value_name}] = entry.expected;
     }
@@ -344,14 +349,36 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(oldest_registry, personalize, L"ColorPrevalence") == 0,
         "six-entry recovery must not claim the added Start/taskbar checkbox");
+    passed &= expect(
+        get_dword(oldest_registry, personalize, L"AppsUseLightTheme") == 1
+            && get_dword(oldest_registry, personalize, L"SystemUsesLightTheme") == 1,
+        "legacy Accent recovery must leave Windows light/dark preferences untouched");
     const auto oldest_palette = oldest_registry.values.find({explorer, L"AccentPalette"});
     passed &= expect(
         oldest_palette != oldest_registry.values.end()
             && oldest_palette->second.data == palette_original.data,
         "six-entry recovery must preserve AccentPalette it never owned");
 
-    // A second apply must keep the first baseline while updating the expected
-    // owned values written by the bridge.
+    // Switching to light mode updates the expected values but must retain
+    // the first captured baseline. Accent remains selected while taskbar
+    // Accent prevalence is suppressed.
+    const auto light_applied = engine.apply(
+        {0x45, 0x67, 0x89}, ipc::WindowsAppearanceMode::LightTaskbarNeutral);
+    passed &= expect(
+        light_applied.result == ipc::AccentResultCode::Success,
+        "light appearance should apply through the same owned session");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 1
+            && get_dword(registry, personalize, L"SystemUsesLightTheme") == 1,
+        "light appearance should set both Windows theme preferences to light");
+    passed &= expect(
+        get_dword(registry, personalize, L"ColorPrevalence") == 0,
+        "light appearance should suppress taskbar Accent without clearing the selected Accent");
+    passed &= expect(
+        get_dword(registry, dwm, L"AccentColor") == 0xFF896745u,
+        "light appearance should retain the manually selected Accent in DWM values");
+
+    // A second transition back to dark mode must still keep the first baseline.
     notifier.effective_rgb = 0xA1B2C3;
     const auto changed_again = engine.apply({0xA1, 0xB2, 0xC3});
     passed &= expect(
@@ -406,7 +433,9 @@ bool run_windows_accent_engine_tests() {
         ownership_apply.result == craybridge::windows::ipc::AccentResultCode::Success,
         "ownership test apply should succeed");
     const auto externally_owned = dword(0xFFABCDEFu);
+    const auto externally_owned_theme = dword(1);
     registry.values[{dwm, L"AccentColor"}] = externally_owned;
+    registry.values[{personalize, L"AppsUseLightTheme"}] = externally_owned_theme;
     const auto ownership_restore = restarted_engine.restore();
     passed &= expect(
         ownership_restore.result == craybridge::windows::ipc::AccentResultCode::Success
@@ -416,6 +445,9 @@ bool run_windows_accent_engine_tests() {
     passed &= expect(
         get_dword(registry, dwm, L"AccentColor") == 0xFFABCDEFu,
         "restore must preserve a value no longer owned by the bridge");
+    passed &= expect(
+        get_dword(registry, personalize, L"AppsUseLightTheme") == 1,
+        "restore must preserve an externally changed Windows theme preference");
     passed &= expect(
         get_dword(registry, dwm, L"ColorizationColor") == 0xC4112233u,
         "restore must still restore untouched values owned by the bridge");
